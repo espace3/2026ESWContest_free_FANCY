@@ -385,10 +385,11 @@ def main() -> None:
     # ── 기본-회전 모드 (0x01) 스윕 ───────────────────────────────────────────
     p.add_argument("--rotate-span", type=float, default=60.0,
                    help="회전 모드 pan 스윕 반각 — 0° 기준 ±°")
-    p.add_argument("--rotate-lead", type=float, default=3.0,
+    p.add_argument("--rotate-lead", type=float, default=5.0,
                    help="회전 모드에서 목표를 실제 위치보다 앞세울 각도 (°). "
-                        "모터가 큐를 비워 정지→재기동을 반복하지 않을 만큼이면 "
-                        "된다. 스윕 속도는 모터 순항 속도로 고정된다.")
+                        "감속분(팬 11구간×60스텝 ≈ 2.75°) + 한 틱 이동량(≈1°)보다 "
+                        "커야 최고 속도로 순항한다. 속도에는 영향 없다 — 스윕 "
+                        "속도는 모터 순항 속도(f_max)로 고정된다.")
     # ── 부위 모드 (0x03) — docstring 5, control/region_patrol.py ──
     p.add_argument("--body-dwell", type=float, default=2.0,
                    help="부위 체류 시간 (s) — 도착(또는 최대 이동 시간) 후부터 센다")

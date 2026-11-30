@@ -30,7 +30,8 @@ GPIO STEP/DIR 펄스를 내보내는 역할만 한다. 여기에 계산 로직�
     하다 — 자세한 건 그 상수 주석 참고.
 
   - 목표 변경: 같은 방향이고 감속 여유가 남는 목표면 감속 없이 그대로 갈아탄다
-    (남은 거리가 늘면 램프도 더 오른다). 추적처럼 목표가 초당 수십 번 갱신되는
+    (남은 거리가 늘면 램프도 더 오른다). 감속 중에도 구간마다 목표를 다시 봐서,
+    목표가 다시 앞으로 늘면 정지하지 않고 그 자리에서 재가속한다. 추적처럼 목표가 초당 수십 번 갱신되는
     부하에서 매번 "전체 감속 → drain → 재가속"을 돌면 순항에 도달하지 못하고
     저속 램프 구간만 오르내리는 것이 추적 저속의 주원인이었다 (2026-07-30 수정).
     정지·역방향·종료(close)는 기존 시퀀스 그대로 (급정지·급반전 금지 — 모터 보호):
@@ -342,8 +343,8 @@ class _Axis:
 
     def _retarget(self, sign: int, decel_reserve: int):
         """선점 시 새 목표 판정. 진행 방향 그대로면서 감속 여유(decel_reserve)가
-        남는 목표면 (새 목표, 새 남은 스텝)을 반환 — 호출자는 감속 없이 그대로
-        이어 간다. 역방향·감속 여유 부족·종료 요청이면 None (감속 경로로)."""
+        남는 목표면 (새 목표, 새 남은 스텝)을 반환 — 호출자는 그대로 이어 간다.
+        역방향·감속 여유 부족·종료 요청이면 None (호출자는 지금부터 감속)."""
         with self.cond:
             if self._quit:
                 return None
@@ -355,8 +356,11 @@ class _Axis:
     def _execute(self, planned_target: int, delta: int) -> None:
         """delta 스텝만큼 이동 (가속 → 순항 → 감속). 도중 목표 변경이 같은 방향
         연장이면 감속 없이 갈아타고 계속 간다 — 남은 거리가 늘면 램프도 더 오른다
-        (2026-07-30, 추적 중 매번 전체 감속→재가속하던 churn 제거). 정지·역방향·
-        종료면 감속까지만 마치고 리턴한다 — 바깥 루프(_run)가 새 목표로 재계획
+        (2026-07-30, 추적 중 매번 전체 감속→재가속하던 churn 제거).
+        감속도 구간 단위로 나눠 보내며 구간마다 목표를 다시 본다 — 감속 도중 목표가
+        같은 방향으로 다시 늘면 끝까지 서지 않고 그 자리에서 재가속한다 (2026-11-30,
+        1:27 교체 후 감속분이 2.75°로 커져 회전·추적이 매 틱 정지→재기동하던 문제).
+        정지·역방향·종료면 감속까지만 마치고 리턴한다 — 바깥 루프(_run)가 새 목표로 재계획
         하므로 방향 전환은 자연히 "감속 → drain → DIR 변경 → 역방향 가속" 순서가
         된다. remaining ≥ 감속분 불변식을 항상 유지하므로 감속이 (마지막으로
         수락한) 목표를 넘는 일은 없고, 리턴 시점에는 항상 큐가 비어 있고
@@ -370,34 +374,44 @@ class _Axis:
         climbed: list[int] = []  # 올라간 램프 단계 — 감속 시 역순 재생
         self._planned = self._underrun_s = 0.0
         self._chunks = self._underruns = 0
+        stopping = False
 
         while True:
             decel_reserve = len(climbed) * self.seg_steps
-            if (len(climbed) < len(self.ramp)
+            if (not stopping and len(climbed) < len(self.ramp)
                     and remaining >= decel_reserve + 2 * self.seg_steps):
                 # 가속 — 오른 뒤에도 감속분이 남을 때만 한 구간 오른다
                 f = self.ramp[len(climbed)]
                 self._emit(f, self.seg_steps, sign)
                 climbed.append(f)
                 remaining -= self.seg_steps
-            elif remaining > decel_reserve:
+            elif not stopping and remaining > decel_reserve:
                 # 순항 — 감속분은 남겨둔다. 짧은 이동(램프 미진입)은 f_start
                 # 저속으로만 나간다 (어떤 이동량이든 처리).
                 cruise_f = climbed[-1] if climbed else self.f_start
                 n = min(max(1, int(cruise_f * _CHUNK_S)), remaining - decel_reserve)
                 self._emit(cruise_f, n, sign)
                 remaining -= n
+            elif climbed:
+                # 감속 한 구간 — 구간마다 목표 연장을 확인해 다시 오를 수 있다
+                f = climbed.pop()
+                self._emit(f, self.seg_steps, sign)
+                remaining -= self.seg_steps
             else:
-                break  # 남은 스텝 = 감속분 → 감속으로 정확히 목표 도달
+                break  # 램프를 다 내려옴 = 목표 도달(또는 정지 지점)
 
-            if self._preempted(planned_target):
+            if self._quit:
+                stopping = True   # 종료 — 감속만 마치고 리턴 (재가속 없음)
+            elif self._preempted(planned_target):
                 new_plan = self._retarget(sign, len(climbed) * self.seg_steps)
-                if new_plan is None:
-                    break  # 정지/역방향/종료 — 감속 후 _run이 재계획
-                planned_target, remaining = new_plan
-
-        for f in reversed(climbed):  # 감속 — 어느 경로로 나왔든 반드시 수행 (급정지 방지)
-            self._emit(f, self.seg_steps, sign)
+                if new_plan is not None:
+                    # 같은 방향 연장 — 감속 중이었어도 다시 순항·가속으로 돌아간다
+                    planned_target, remaining = new_plan
+                else:
+                    # 정지·역방향·감속 여유 부족 — 지금부터 감속. 감속 도중 목표가
+                    # 다시 앞으로 늘면 위 분기로 재가속한다 (planned_target 은 그대로
+                    # 두어 다음 청크 경계에서도 선점 확인이 계속 걸리게 한다).
+                    remaining = len(climbed) * self.seg_steps
 
         self._drain()
 

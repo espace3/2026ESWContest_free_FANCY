@@ -244,7 +244,7 @@ def run_tracking(cam, backend, detector, tracker, mc, args, stop_event, *,
     """
     from vision.target_select import select_target, person_center, DEFAULT_MATCH_RADIUS
     from vision.region_filter import RegionFilter
-    from control.control_signal import (apply_deadzone, clamp_angle,
+    from control.control_signal import (HysteresisDeadzone, clamp_angle,
                                                   compute_pan_angle, compute_tilt_angle)
     from app.camera import _read_frame, draw_pose
 
@@ -254,6 +254,8 @@ def run_tracking(cam, backend, detector, tracker, mc, args, stop_event, *,
 
     prev_center: tuple[float, float] | None = None
     last_pan = last_tilt = 0.0
+    dz_pan = HysteresisDeadzone(args.deadzone_pan, args.deadzone_release)
+    dz_tilt = HysteresisDeadzone(args.deadzone_tilt, args.deadzone_release)
     lost = True
     fps_hist: list[float] = []
     resp = LatencyStat("영상 처리 지연(프레임→모터 명령)")
@@ -314,8 +316,9 @@ def run_tracking(cam, backend, detector, tracker, mc, args, stop_event, *,
                 tilt_t = clamp_angle(cur_tilt + args.gain_tilt * et,
                                      args.tilt_min, args.tilt_max)
                 at_limit = tilt_t in (args.tilt_min, args.tilt_max)
-            pan_g = apply_deadzone(pan_t, last_pan, args.deadzone_pan) if use_pan else 0.0
-            tilt_g = apply_deadzone(tilt_t, last_tilt, args.deadzone_tilt) if use_tilt else 0.0
+            # 히스테리시스 데드존 — 기동은 |게인×오차| > 데드존, 정지는 그 release 배 미만
+            pan_g = dz_pan.update(pan_t, cur_pan, last_pan) if use_pan else 0.0
+            tilt_g = dz_tilt.update(tilt_t, cur_tilt, last_tilt) if use_tilt else 0.0
             if (pan_g, tilt_g) != (last_pan, last_tilt):
                 mc.move_to(pan_g, tilt_g)
                 resp.add((time.time() - t0) * 1000.0)
@@ -324,6 +327,8 @@ def run_tracking(cam, backend, detector, tracker, mc, args, stop_event, *,
             if not lost:
                 print("\n[track] 목표 상실 → 대기 (카메라에 사람이 잡히면 재개)")
                 lost = True
+            dz_pan.reset()
+            dz_tilt.reset()
 
         dt = time.time() - t_prev
         t_prev = time.time()

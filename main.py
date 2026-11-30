@@ -367,6 +367,10 @@ def main() -> None:
     p.add_argument("--gain-tilt", type=float, default=_TRK["gain"]["tilt"])
     p.add_argument("--deadzone-pan", type=float, default=_TRK["deadzone"]["pan"])
     p.add_argument("--deadzone-tilt", type=float, default=_TRK["deadzone"]["tilt"])
+    p.add_argument("--deadzone-release", type=float, default=_TRK["deadzone_release"],
+                   help="히스테리시스 정지 문턱 = 데드존 × 이 값 (0~1). 오차가 데드존을 "
+                        "넘으면 움직이기 시작해 이 문턱 아래로 줄 때까지 계속 따라간다. "
+                        "1 이면 예전 데드존과 같다 (타겟·부위 모드 공통)")
     p.add_argument("--target-cx", type=float, default=_TRK["target"]["cx"])
     p.add_argument("--target-cy", type=float, default=_TRK["target"]["cy"])
     lim = CFG["limits"]
@@ -390,7 +394,7 @@ def main() -> None:
                    help="부위 체류 시간 (s) — 도착(또는 최대 이동 시간) 후부터 센다")
     p.add_argument("--body-arrive", type=float, default=5.0,
                    help="도착 판정 오차 (° — 두 축 모두 이 안이면 체류 시작). "
-                        "데드존이 남기는 정지 오차(팬 3.3°)보다 커야 한다")
+                        "데드존이 남기는 정지 오차(팬 1.0×0.3/0.3 = 1°)보다 커야 한다")
     p.add_argument("--body-travel-max", type=float, default=3.0,
                    help="부위 이동 최대 시간 (s) — 사람이 계속 움직여 도착을 못 해도 "
                         "이 시간이 지나면 체류로 넘어간다")
@@ -399,8 +403,8 @@ def main() -> None:
                         "각도로 돌아가 대기")
     p.add_argument("--body-deadzone-pan", type=float, default=1.0,
                    help="팬 데드존 (° — 포즈 잡음이 모터로 새는 것 차단)")
-    # 틸트는 좁게 — 명령이 현재각 + gain x 오차라 데드존/gain 만큼 못 미친 채
-    # 선다. 1.0 이면 5°, 0.25 면 1.25° (이전 순찰의 수렴용 데드존과 같은 값).
+    # 틸트는 좁게 — 명령이 현재각 + gain x 오차라 기동 문턱이 데드존/gain 이다.
+    # 1.0 이면 오차 5° 부터, 0.25 면 1.25° 부터 움직인다.
     p.add_argument("--body-deadzone-tilt", type=float, default=0.25,
                    help="틸트 데드존 (°)")
     # ── 카메라 백엔드 (app/camera.py와 동일) ────────────────────────────────
@@ -449,11 +453,15 @@ def main() -> None:
             or args.body_deadzone_pan <= 0 or args.body_deadzone_tilt <= 0):
         print("[ERROR] --body-* 인자 범위가 잘못됐습니다 (help 참고)")
         sys.exit(1)
-    if args.gain_pan > 0 and args.body_arrive <= args.body_deadzone_pan / args.gain_pan:
+    if not 0 < args.deadzone_release <= 1:
+        print("[ERROR] --deadzone-release 는 0 초과 1 이하여야 합니다")
+        sys.exit(1)
+    _pan_rest = args.body_deadzone_pan * args.deadzone_release / args.gain_pan if args.gain_pan > 0 else 0
+    if args.gain_pan > 0 and args.body_arrive <= _pan_rest:
         # 데드존이 남기는 정지 오차가 도착 문턱보다 크면 도착이 안 돼
         # 매 슬롯 --body-travel-max 를 다 기다린다.
         print(f"[WARN] --body-arrive({args.body_arrive:g}°)가 팬 정지 오차 "
-              f"({args.body_deadzone_pan / args.gain_pan:.1f}°) 이하 — 부위마다 "
+              f"({_pan_rest:.1f}°) 이하 — 부위마다 "
               f"--body-travel-max 만큼 늦게 넘어갑니다.")
 
     # 하드웨어를 열기 전에 신호 처리를 걸어둔다 — 이후 어느 시점에 끊겨도

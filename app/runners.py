@@ -37,7 +37,7 @@ from dbus_fast.message import Message
 
 from config import CFG, TARGET_MODES
 from control.region_patrol import RegionPatrolScenario, region_wind_level
-from control.control_signal import apply_deadzone
+from control.control_signal import HysteresisDeadzone
 from control.recognition_report import RecognitionReporter
 from vision.region_filter import RegionFilter
 from vision.target_select import (DEFAULT_MATCH_RADIUS, person_center,
@@ -127,7 +127,7 @@ def _make_sweeper(mc, args):
 
     결과적으로 스윕 속도는 모터 순항 속도로 고정된다 — 그보다 느리게 "부드럽게"
     돌 방법이 이 드라이버 구조에는 없다 (f_max 를 낮추지 않는 한).
-    팬 순항 = f_max × 360 / (steps_per_rev × microstep × gear_ratio) ≈ 29°/s (1:27).
+    팬 순항 = f_max × 360 / (steps_per_rev × microstep × gear_ratio) ≈ 20.8°/s (1:27, 5000 Hz).
 
     stop_event 에는 한 틱(50ms) 안에 반응한다 — 다음 목표를 안 주면 모터가 lead
     만큼 더 가고 그 자리에 감속 정지한다.
@@ -200,6 +200,8 @@ def _make_body_runner(detector, tracker, mc, fan, service, gains, args, web_stat
         service.report_effective(0x03)
         prev_center = None
         last_pan, last_tilt = mc.current_position()
+        dz_pan = HysteresisDeadzone(args.body_deadzone_pan, args.deadzone_release)
+        dz_tilt = HysteresisDeadzone(args.body_deadzone_tilt, args.deadzone_release)
         recognition = RecognitionReporter()   # 인식 Status 보고 시점 (깜빡임 억제)
         fps_hist: list[float] = []
         resp = LatencyStat("영상 처리 지연(프레임→모터 명령)")
@@ -259,12 +261,16 @@ def _make_body_runner(detector, tracker, mc, fan, service, gains, args, web_stat
                     print(f"\n[E2E] {ev}")
                 fan.set_speed(region_wind_level(scenario, levels, service.common_level))
 
-                # 데드존은 포즈 잡음이 모터로 새는 것을 막는다. 명령 변화량이
-                # gain x 오차라 데드존/gain 만큼 정지 오차가 남는다 —
-                # 팬 1.0/0.3 = 3.3°, 틸트 0.25/0.2 = 1.25°.
-                if cmd is not None:
-                    pan_g = apply_deadzone(cmd[0], last_pan, args.body_deadzone_pan)
-                    tilt_g = apply_deadzone(cmd[1], last_tilt, args.body_deadzone_tilt)
+                # 히스테리시스 데드존 — 정지 중엔 포즈 잡음이 모터로 새지 않고,
+                # 움직이기 시작하면 오차가 데드존×release 아래로 줄 때까지 매 프레임
+                # 갱신한다. 정지 오차 = 데드존×release/gain
+                # — 팬 1.0×0.3/0.3 = 1°, 틸트 0.25×0.3/0.2 ≈ 0.4°.
+                if cmd is None:
+                    dz_pan.reset()
+                    dz_tilt.reset()
+                else:
+                    pan_g = dz_pan.update(cmd[0], cur_pan, last_pan)
+                    tilt_g = dz_tilt.update(cmd[1], cur_tilt, last_tilt)
                     if not stop_event.is_set() and (pan_g, tilt_g) != (last_pan, last_tilt):
                         mc.move_to(pan_g, tilt_g)
                         last_pan, last_tilt = pan_g, tilt_g

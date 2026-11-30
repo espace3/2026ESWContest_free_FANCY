@@ -74,7 +74,7 @@ CFG: dict = {
     # ── 스테퍼 구동 파라미터 (모터 단독 검증 + 실측 캘리브레이션) ────────────
     # 스텝당 각도 = 360 / (steps_per_rev × microstep × gear_ratio)
     #   pan ≈ 0.004167° (1:27 유성), tilt ≈ 0.001215°
-    #   최고 속도 = f_max × 스텝당 각도 → pan 7000 Hz ≈ 29°/s, tilt 6000 Hz ≈ 7.3°/s
+    #   최고 속도 = f_max × 스텝당 각도 → pan 5000 Hz ≈ 20.8°/s, tilt 6000 Hz ≈ 7.3°/s
     "stepper": {
         "steps_per_rev": 200,  # 모터 라벨 1.8°/STEP 확인 (2026-07-08)
         "microstep": 16,       # 실측
@@ -84,7 +84,7 @@ CFG: dict = {
             "gear_ratio": 27,      # 유성 기어 라벨값 (2026-11 1:100 → 1:27 교체)
             "dir_for_positive": 1, # 교체 후 실기 확인 (회전 방향 반대)
             "f_start": 800,
-            "f_max": 7000,
+            "f_max": 5000,         # 1:27 교체 후 7000(29°/s)은 너무 빨라 낮춤 (2026-11-30)
             "ramp_segments": 10,
             "ramp_steps_per_seg": 60,
         },
@@ -143,8 +143,10 @@ CFG: dict = {
     "tracking": {
         # 비례 게인 — 오차각의 몇 배를 목표에 반영할지. 크면 빠르고 진동하기 쉽다.
         "gain":     {"pan": 0.3, "tilt": 0.2},
-        # 데드존(°) — 직전에 보낸 명령과 이만큼 이하로 차이 나면 안 보낸다.
+        # 데드존(°) — 히스테리시스. 정지 중엔 |gain×오차| 가 이 값을 넘어야
+        # 움직이고, 움직이는 중엔 deadzone × deadzone_release 아래로 줄어야 선다.
         "deadzone": {"pan": 1.0, "tilt": 0.5},
+        "deadzone_release": 0.3,
         # 조준점(정규화 화면 좌표) — 0.5, 0.5가 화면 정중앙.
         "target":   {"cx": 0.5, "cy": 0.57},
         # 두 문턱은 층이 다르다 — person_score 로 사람인지 먼저 거르고,

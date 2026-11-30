@@ -50,6 +50,13 @@
 계속 미세 진동한다. `apply_deadzone()`이 **최종 각도 단계에서** 문턱 이하의 변화를
 버린다.
 
+데드존은 히스테리시스로 건다 (`HysteresisDeadzone`). 정지 중에는 |게인×오차|가
+데드존을 넘어야 움직이고, 일단 움직이면 데드존 × `--deadzone-release`(기본 0.3)
+아래로 줄 때까지 매 프레임 목표를 갱신한다. 문턱이 하나뿐이면 사람을 따라가는
+중에도 명령 변화가 문턱 아래인 프레임마다 갱신이 끊겨 "조금 가고 서기"를 반복하고,
+정지 오차도 데드존/게인(팬 3.3°)만큼 남는다. 히스테리시스로 바꾸면 정지 오차가
+데드존×release/게인(팬 1°)으로 준다.
+
 ⚠ 데드존을 픽셀 좌표에 걸면 안 된다 — 그러면 각도로 환산될 때 계단 현상이 생긴다.
 반드시 모터로 보내기 직전, 각도 단계에서 건다.
 
@@ -57,7 +64,7 @@
 
 | 위치 | 역할 |
 |---|---|
-| `control/control_signal.py` | `compute_pan_angle` / `compute_tilt_angle` / `clamp_angle` / `apply_deadzone` |
+| `control/control_signal.py` | `compute_pan_angle` / `compute_tilt_angle` / `clamp_angle` / `HysteresisDeadzone` |
 | `app/tracking.py` | 닫힌 루프 본문 `run_tracking(axis=...)` — pan / tilt / pantilt 공용 |
 | `control/region_patrol.py` | 같은 식으로 조준 대상을 "지금 겨누는 부위"로 바꿔 부위를 돌아가며 추적 |
 | `config.py` `"fov"` / `"limits"` | 환산 상수와 소프트 리밋 |

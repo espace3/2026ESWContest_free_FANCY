@@ -55,3 +55,48 @@ def apply_deadzone(new_angle_deg: float, last_sent_angle_deg: float, deadzone_de
     if abs(new_angle_deg - last_sent_angle_deg) <= deadzone_deg:
         return last_sent_angle_deg
     return new_angle_deg
+
+
+class HysteresisDeadzone:
+    """축 하나의 히스테리시스 데드존 — 기동 문턱과 정지 문턱을 따로 둔다.
+
+    apply_deadzone 하나만 쓰면 '직전 명령과의 차이 > 데드존'일 때만 새 명령이
+    나간다. 사람을 따라 움직이는 중에도 명령 변화가 문턱 아래면 갱신이 멈추고,
+    모터는 마지막 명령에 도착해 섰다가 오차가 다시 쌓이면 출발한다 — 조금 가고
+    서기를 반복한다. 게다가 정지 오차가 데드존/게인(팬 1.0/0.3 = 3.3°)만큼 남는다.
+
+    그래서 상태를 둔다.
+      - 정지 중: |목표 − 현재각| 이 deadzone 을 넘을 때만 기동 (잡음 차단은 그대로).
+      - 이동 중: 매 프레임 목표를 갱신하고, |목표 − 현재각| 이
+        deadzone × release 아래로 떨어져야 정지.
+    목표 = 현재각 + 게인 × 오차 이므로 |목표 − 현재각| = 게인 × |오차|다.
+    정지 오차는 deadzone × release / 게인 으로 준다 (팬 1.0×0.3/0.3 = 1°).
+
+    대상이 사라지면 reset() 으로 정지 상태로 되돌린다.
+    """
+
+    def __init__(self, deadzone_deg: float, release: float = 0.3,
+                 min_step_deg: float = 0.05):
+        self.deadzone = deadzone_deg
+        self.release = release
+        self.min_step = min_step_deg   # 이동 중 이보다 작은 갱신은 생략 (같은 명령 반복 방지)
+        self.active = False
+
+    def reset(self) -> None:
+        self.active = False
+
+    def update(self, target_deg: float, current_deg: float,
+               last_sent_deg: float) -> float:
+        """모터로 보낼 각도를 돌려준다. last_sent_deg 를 돌려주면 '보내지 않음'."""
+        err = abs(target_deg - current_deg)
+        if self.active:
+            if err < self.deadzone * self.release:
+                self.active = False
+                return last_sent_deg
+        elif err > self.deadzone:
+            self.active = True
+        else:
+            return last_sent_deg
+        if abs(target_deg - last_sent_deg) <= self.min_step:
+            return last_sent_deg
+        return target_deg

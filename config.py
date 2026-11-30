@@ -73,15 +73,16 @@ CFG: dict = {
 
     # ── 스테퍼 구동 파라미터 (모터 단독 검증 + 실측 캘리브레이션) ────────────
     # 스텝당 각도 = 360 / (steps_per_rev × microstep × gear_ratio)
-    #   pan ≈ 0.001125° (1:100 유성), tilt ≈ 0.001215°
+    #   pan ≈ 0.004167° (1:27 유성), tilt ≈ 0.001215°
+    #   최고 속도 = f_max × 스텝당 각도 → pan 7000 Hz ≈ 29°/s, tilt 6000 Hz ≈ 7.3°/s
     "stepper": {
         "steps_per_rev": 200,  # 모터 라벨 1.8°/STEP 확인 (2026-07-08)
         "microstep": 16,       # 실측
         # dir_for_positive: 각도가 +방향으로 늘 때 DIR 핀에 쓸 값 (0|1).
         # 두 축 모두 실기에서 "화면 오른쪽/아래 = +각도"로 확인 완료.
         "pan": {
-            "gear_ratio": 100,     # 유성 기어 라벨값
-            "dir_for_positive": 0,
+            "gear_ratio": 27,      # 유성 기어 라벨값 (2026-11 1:100 → 1:27 교체)
+            "dir_for_positive": 1, # 교체 후 실기 확인 (회전 방향 반대)
             "f_start": 800,
             "f_max": 7000,
             "ramp_segments": 10,

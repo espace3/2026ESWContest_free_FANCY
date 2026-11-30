@@ -127,7 +127,7 @@ def _make_sweeper(mc, args):
 
     결과적으로 스윕 속도는 모터 순항 속도로 고정된다 — 그보다 느리게 "부드럽게"
     돌 방법이 이 드라이버 구조에는 없다 (f_max 를 낮추지 않는 한).
-    팬 순항 = f_max × 360 / (steps_per_rev × microstep × gear_ratio) ≈ 7.9°/s.
+    팬 순항 = f_max × 360 / (steps_per_rev × microstep × gear_ratio) ≈ 29°/s (1:27).
 
     stop_event 에는 한 틱(50ms) 안에 반응한다 — 다음 목표를 안 주면 모터가 lead
     만큼 더 가고 그 자리에 감속 정지한다.

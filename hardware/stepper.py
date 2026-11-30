@@ -39,7 +39,7 @@ GPIO STEP/DIR 펄스를 내보내는 역할만 한다. 여기에 계산 로직�
     장부와 실제 위치가 어긋난다.
 
   - 위치는 정수 스텝으로만 기록한다 (float 각도로 들고 있으면 반올림 오차
-    누적). 각도 환산은 deg_per_step 참고 — 1스텝 = pan 0.001125°(1:100 유성) /
+    누적). 각도 환산은 deg_per_step 참고 — 1스텝 = pan 0.004167°(1:27 유성) /
     tilt ≈0.00121°(1:92.6 웜).
     큐잉 시점에 확정 기록하므로 current_position()은 이동 중 실제 로터보다
     최대 _LOOKAHEAD_S+감속 시간만큼 앞설 수 있고, idle이 되면 일치한다.
@@ -202,7 +202,7 @@ class _Axis:
         self.timing = timing
         self.step_pin = pins["STEP"]
         self.dir_pin = pins["DIR"]
-        # 1스텝당 각도: pan(1:100 유성) ≈ 0.001125°, tilt(1:92.6 실측) ≈ 0.00121°
+        # 1스텝당 각도: pan(1:27 유성) ≈ 0.004167°, tilt(1:92.6 실측) ≈ 0.00121°
         self.deg_per_step = 360.0 / (spr * params["gear_ratio"])
         self.dir_for_positive = params["dir_for_positive"]
         self.f_start = params["f_start"]

@@ -6,12 +6,13 @@ import 'package:universal_ble/universal_ble.dart';
 import '../services/ble/ble_connection_service.dart';
 import '../services/ble/ble_protocol.dart' as proto;
 
-/// BLE 스캔/연결 디버그 페이지 (ble_todo 1단계 스파이크).
+/// 선풍기 연결 페이지.
 ///
-/// - 스캔 결과는 전부 리스트에 표시하되, **연결은 우리 서비스 UUID를
-///   광고하는 기기(ESW-FAN)에만 허용**한다 — 타 기기는 표시 전용.
-/// - 연결 후 서비스 발견 결과와 이벤트를 하단 로그 패널에 출력하고,
-///   전원/모드/풍량 write 테스트 버튼을 제공한다.
+/// - 스캔 결과 중 **우리 선풍기(ESW-FAN — 서비스 UUID 또는 이름)만** 보여준다.
+///   다른 BLE 기기는 연결할 수 없으므로 목록에 올리지 않는다.
+/// - 연결된 기기는 광고를 멈춰 스캔에 안 잡히므로 상단 고정 카드로 보여주고,
+///   거기서 해제한다.
+/// - 실패 안내는 스낵바로만 — 진단용 로그는 debugPrint(개발 콘솔)로 남긴다.
 /// - 연결 상태 자체는 [BleConnectionService](앱 전역 싱글턴)가 들고 있어서,
 ///   이 페이지를 나가도(뒤로가기) 연결이 끊기지 않는다.
 class BleScanPage extends StatefulWidget {
@@ -23,19 +24,16 @@ class BleScanPage extends StatefulWidget {
 
 class _BleScanPageState extends State<BleScanPage> {
   final _devices = <String, BleDevice>{}; // deviceId → 최신 스캔 결과
-  final _logs = <String>[];
-  final _logScroll = ScrollController();
   final _ble = BleConnectionService.instance;
 
   StreamSubscription<BleDevice>? _scanSub;
   bool _scanning = false;
-  bool _busy = false; // 연결/전송 중 중복 조작 방지
+  bool _busy = false; // 연결 중 중복 조작 방지
 
   @override
   void initState() {
     super.initState();
     _ble.addListener(_onConnectionChanged);
-    _logAvailability();
   }
 
   @override
@@ -44,7 +42,6 @@ class _BleScanPageState extends State<BleScanPage> {
     _scanSub?.cancel();
     if (_scanning) UniversalBle.stopScan();
     // 연결 자체는 앱 전역 상태이므로 페이지를 나가도 끊지 않는다.
-    _logScroll.dispose();
     super.dispose();
   }
 
@@ -52,24 +49,11 @@ class _BleScanPageState extends State<BleScanPage> {
     if (mounted) setState(() {});
   }
 
-  void _log(String message) {
+  void _notify(String message) {
     if (!mounted) return;
-    setState(() => _logs.add(message));
-    // 프레임 반영 후 로그 맨 아래로.
-    WidgetsBinding.instance.addPostFrameCallback((_) {
-      if (_logScroll.hasClients) {
-        _logScroll.jumpTo(_logScroll.position.maxScrollExtent);
-      }
-    });
-  }
-
-  Future<void> _logAvailability() async {
-    try {
-      final state = await UniversalBle.getBluetoothAvailabilityState();
-      _log('블루투스 상태: ${state.name}');
-    } catch (e) {
-      _log('블루투스 상태 확인 실패: $e');
-    }
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(SnackBar(content: Text(message)));
   }
 
   /// 우리 기기 여부 — 광고에 포함된 서비스 UUID로 판별 (이름은 보조).
@@ -82,8 +66,7 @@ class _BleScanPageState extends State<BleScanPage> {
       await UniversalBle.stopScan();
       await _scanSub?.cancel();
       _scanSub = null;
-      setState(() => _scanning = false);
-      _log('스캔 중지 (발견 ${_devices.length}대)');
+      if (mounted) setState(() => _scanning = false);
       return;
     }
     // Android 12+는 BLUETOOTH_SCAN/CONNECT를 런타임에도 받아야 스캔이 된다.
@@ -93,19 +76,24 @@ class _BleScanPageState extends State<BleScanPage> {
       _devices.clear();
       _scanning = true;
     });
-    _log('스캔 시작...');
     _scanSub = UniversalBle.scanStream.listen(
-      (device) => setState(() => _devices[device.deviceId] = device),
+      (device) {
+        if (_isEswDevice(device)) {
+          setState(() => _devices[device.deviceId] = device);
+        }
+      },
       onError: (Object e) {
-        _log('스캔 오류: $e');
+        debugPrint('스캔 오류: $e');
         setState(() => _scanning = false);
+        _notify('기기 검색 중 오류가 발생했습니다');
       },
     );
     try {
       await UniversalBle.startScan();
     } catch (e) {
-      _log('스캔 시작 실패: $e');
+      debugPrint('스캔 시작 실패: $e');
       setState(() => _scanning = false);
+      _notify('블루투스를 켜고 다시 시도해 주세요');
     }
   }
 
@@ -113,17 +101,12 @@ class _BleScanPageState extends State<BleScanPage> {
   Future<bool> _ensurePermissions() async {
     try {
       if (!await UniversalBle.hasPermissions()) {
-        _log('블루투스 권한 요청...');
         await UniversalBle.requestPermissions();
       }
       return true;
     } catch (e) {
-      _log('블루투스 권한 거부됨: $e');
-      if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('블루투스 권한이 필요합니다 — 설정에서 허용해 주세요')),
-        );
-      }
+      debugPrint('블루투스 권한 거부됨: $e');
+      _notify('블루투스 권한이 필요합니다 — 설정에서 허용해 주세요');
       return false;
     }
   }
@@ -133,21 +116,11 @@ class _BleScanPageState extends State<BleScanPage> {
     setState(() => _busy = true);
     try {
       if (_scanning) await _toggleScan();
-      _log('연결 시도: ${device.name ?? device.deviceId}');
       await _ble.connect(device);
-      // 서비스는 연결 절차에서 이미 발견했으므로 그 결과를 읽어 로그만 찍는다.
-      // 여기서 또 discoverServices를 부르면 안드로이드가 연결 직후 연달아
-      // 들어온 GATT 작업에 133으로 실패하는 일이 생긴다.
-      _log('연결 성공 — 발견된 서비스:');
-      for (final s in _ble.lastServices) {
-        final mark = s.uuid.toLowerCase() == proto.serviceUuid ? ' ← ESW' : '';
-        _log('서비스 ${s.uuid}$mark');
-        for (final c in s.characteristics) {
-          _log('  └ ${c.uuid} [${c.properties.map((p) => p.name).join(',')}]');
-        }
-      }
+      if (mounted) Navigator.of(context).maybePop(); // 연결되면 홈으로
     } catch (e) {
-      _log('연결 실패: $e');
+      debugPrint('연결 실패: $e');
+      _notify('연결하지 못했습니다 — 선풍기 전원을 확인하고 다시 시도해 주세요');
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -156,65 +129,9 @@ class _BleScanPageState extends State<BleScanPage> {
   Future<void> _disconnect() async {
     try {
       await _ble.disconnect();
-      _log('연결 해제');
     } catch (e) {
-      _log('연결 해제 실패: $e');
+      debugPrint('연결 해제 실패: $e');
     }
-  }
-
-  Widget _buildDeviceTile(BleDevice device) {
-    final isEsw = _isEswDevice(device);
-    final connected = device.deviceId == _ble.deviceId;
-    return ListTile(
-      dense: true,
-      leading: Icon(
-        isEsw ? Icons.air : Icons.bluetooth,
-        color: isEsw ? Theme.of(context).colorScheme.primary : null,
-      ),
-      title: Text(device.name?.isNotEmpty == true ? device.name! : '(이름 없음)'),
-      subtitle: Text('${device.deviceId}  RSSI ${device.rssi ?? '-'}'),
-      // 연결은 ESW 기기에만 허용 — 타 기기는 표시 전용.
-      trailing: !isEsw
-          ? null
-          : connected
-              ? FilledButton.tonal(
-                  onPressed: _busy ? null : _disconnect,
-                  child: const Text('해제'),
-                )
-              : FilledButton(
-                  onPressed: _busy ? null : () => _connect(device),
-                  child: const Text('연결'),
-                ),
-    );
-  }
-
-  Widget _buildTestButtons() {
-    Widget button(String label, Future<void> Function() action) =>
-        OutlinedButton(
-          onPressed: _busy
-              ? null
-              : () async {
-                  await action();
-                  _log('[TX] $label');
-                },
-          child: Text(label),
-        );
-    return Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 12),
-      child: Wrap(
-        spacing: 8,
-        runSpacing: 4,
-        children: [
-          button('전원 ON', () => _ble.writePower(true)),
-          button('전원 OFF', () => _ble.writePower(false)),
-          button('모드: 회전', () => _ble.writeMode(0x01)),
-          button('모드: 타겟', () => _ble.writeMode(0x02)),
-          button('풍량: 정지', () => _ble.writeWind(0x00, 0x00)),
-          button('풍량: 공용 2단', () => _ble.writeWind(0x00, 0x02)),
-          button('풍량: 머리 3단', () => _ble.writeWind(0x01, 0x03)),
-        ],
-      ),
-    );
   }
 
   /// 현재 연결된 기기 고정 카드 — 연결 중인 기기는 광고를 멈춰 스캔 목록에
@@ -222,16 +139,77 @@ class _BleScanPageState extends State<BleScanPage> {
   Widget _buildConnectedCard() {
     final colors = Theme.of(context).colorScheme;
     return Card(
-      margin: const EdgeInsets.fromLTRB(8, 8, 8, 0),
+      margin: const EdgeInsets.fromLTRB(16, 12, 16, 4),
       color: colors.primaryContainer,
       child: ListTile(
-        dense: true,
-        leading: Icon(Icons.bluetooth_connected, color: colors.onPrimaryContainer),
-        title: Text('연결됨: ${_ble.deviceName ?? proto.eswLocalName}'),
-        subtitle: Text(_ble.deviceId ?? ''),
+        leading:
+            Icon(Icons.bluetooth_connected, color: colors.onPrimaryContainer),
+        title: Text(_ble.deviceName ?? proto.eswLocalName),
+        subtitle: const Text('연결됨'),
         trailing: FilledButton.tonal(
           onPressed: _busy ? null : _disconnect,
           child: const Text('해제'),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildDeviceTile(BleDevice device) {
+    final colors = Theme.of(context).colorScheme;
+    return ListTile(
+      leading: Icon(Icons.air, color: colors.primary),
+      title: Text(device.name?.isNotEmpty == true
+          ? device.name!
+          : proto.eswLocalName),
+      subtitle: Text(_signalLabel(device.rssi)),
+      trailing: FilledButton(
+        onPressed: _busy ? null : () => _connect(device),
+        child: _busy
+            ? const SizedBox(
+                width: 16,
+                height: 16,
+                child: CircularProgressIndicator(strokeWidth: 2))
+            : const Text('연결'),
+      ),
+    );
+  }
+
+  /// RSSI → 사람이 읽는 신호 세기.
+  String _signalLabel(int? rssi) {
+    if (rssi == null) return '신호 정보 없음';
+    if (rssi >= -60) return '신호 강함';
+    if (rssi >= -75) return '신호 보통';
+    return '신호 약함 — 선풍기 가까이에서 연결하세요';
+  }
+
+  Widget _buildEmpty() {
+    final colors = Theme.of(context).colorScheme;
+    final text = Theme.of(context).textTheme;
+    return Center(
+      child: Padding(
+        padding: const EdgeInsets.all(32),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(
+              _scanning ? Icons.bluetooth_searching : Icons.bluetooth,
+              size: 56,
+              color: colors.outline,
+            ),
+            const SizedBox(height: 16),
+            Text(
+              _scanning ? '선풍기를 찾는 중...' : '주변의 선풍기를 찾아 연결합니다',
+              style: text.titleMedium,
+              textAlign: TextAlign.center,
+            ),
+            const SizedBox(height: 24),
+            if (!_scanning)
+              FilledButton.icon(
+                onPressed: _busy ? null : _toggleScan,
+                icon: const Icon(Icons.search),
+                label: const Text('선풍기 찾기'),
+              ),
+          ],
         ),
       ),
     );
@@ -243,21 +221,17 @@ class _BleScanPageState extends State<BleScanPage> {
         // 연결된 기기는 위 고정 카드가 담당 — 목록과 중복 표시 방지.
         .where((d) => d.deviceId != _ble.deviceId)
         .toList()
-      ..sort((a, b) {
-        // ESW 기기 우선, 그다음 신호 세기순.
-        final esw = (_isEswDevice(b) ? 1 : 0) - (_isEswDevice(a) ? 1 : 0);
-        if (esw != 0) return esw;
-        return (b.rssi ?? -999).compareTo(a.rssi ?? -999);
-      });
+      ..sort((a, b) => (b.rssi ?? -999).compareTo(a.rssi ?? -999));
     return Scaffold(
       appBar: AppBar(
-        title: const Text('BLE 연결'),
+        title: const Text('선풍기 연결'),
         actions: [
-          TextButton.icon(
-            onPressed: _busy ? null : _toggleScan,
-            icon: Icon(_scanning ? Icons.stop : Icons.search),
-            label: Text(_scanning ? '중지' : '스캔'),
-          ),
+          if (_scanning || devices.isNotEmpty)
+            TextButton.icon(
+              onPressed: _busy ? null : _toggleScan,
+              icon: Icon(_scanning ? Icons.stop : Icons.refresh),
+              label: Text(_scanning ? '중지' : '다시 찾기'),
+            ),
         ],
       ),
       body: Column(
@@ -265,38 +239,13 @@ class _BleScanPageState extends State<BleScanPage> {
           if (_scanning) const LinearProgressIndicator(),
           if (_ble.isConnected) _buildConnectedCard(),
           Expanded(
-            flex: 3,
             child: devices.isEmpty
-                ? Center(
-                    child: Text(
-                      _scanning ? '기기 검색 중...' : '스캔을 시작하세요',
-                      style: Theme.of(context).textTheme.bodyMedium,
-                    ),
-                  )
+                ? _buildEmpty()
                 : ListView.builder(
+                    padding: const EdgeInsets.symmetric(vertical: 8),
                     itemCount: devices.length,
                     itemBuilder: (context, i) => _buildDeviceTile(devices[i]),
                   ),
-          ),
-          if (_ble.isConnected) _buildTestButtons(),
-          const Divider(height: 1),
-          Expanded(
-            flex: 2,
-            child: Container(
-              width: double.infinity,
-              color: Theme.of(context).colorScheme.surfaceContainerHighest,
-              child: ListView.builder(
-                controller: _logScroll,
-                padding: const EdgeInsets.all(8),
-                itemCount: _logs.length,
-                itemBuilder: (context, i) => Text(
-                  _logs[i],
-                  style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                        fontFamily: 'monospace',
-                      ),
-                ),
-              ),
-            ),
           ),
         ],
       ),

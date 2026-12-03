@@ -374,6 +374,14 @@ class BleConnectionService extends ChangeNotifier {
     notifyListeners();
   }
 
+  /// 데모 모드(services/demo_simulator.dart) — RPi 없이 시연용 가짜 연결.
+  /// write는 [debugMarkConnected]와 같이 성공으로 간주된다.
+  void startDemo() {
+    _deviceName = '${proto.eswLocalName} (데모)';
+    debugMarkConnected('demo');
+    debugWrites.clear(); // 데모는 오래 켜두므로 기록을 쌓지 않는다
+  }
+
   /// debugFake 모드에서 기록된 write 목록: `[char#, ...원본 바이트]`.
   /// 재전송 계약(리모컨 주체) 테스트용.
   @visibleForTesting

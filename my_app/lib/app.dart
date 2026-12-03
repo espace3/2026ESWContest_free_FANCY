@@ -28,7 +28,7 @@ class EswFanApp extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return MaterialApp(
-      title: 'ESW 스마트 선풍기',
+      title: '스마트 선풍기 리모컨',
       scrollBehavior: const _AppScrollBehavior(),
       theme: ThemeData(
         colorScheme: ColorScheme.fromSeed(seedColor: Colors.teal),

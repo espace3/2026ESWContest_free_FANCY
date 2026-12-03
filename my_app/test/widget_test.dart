@@ -6,11 +6,16 @@ import 'package:my_app/pages/target_mode_page.dart';
 import 'package:my_app/services/ble/ble_connection_service.dart';
 import 'package:my_app/services/ble/ble_protocol.dart' as proto;
 import 'package:my_app/services/fan_state_service.dart';
+import 'package:my_app/widgets/body_part_figure.dart';
+import 'package:my_app/widgets/graphics/graphics_clock.dart';
 
 void main() {
   // 전원 버튼은 BLE 연결 전까지 비활성화되므로, 테스트에서는 실제 BLE 없이
   // "연결됨" 상태를 흉내낸다.
   BleConnectionService.instance.debugMarkConnected();
+
+  // 일러스트는 계속 움직여 pumpAndSettle이 끝나지 않으므로 정지 화면으로 검증.
+  GraphicsAnimation.enabled = false;
 
   // FanStateService는 싱글턴이라 테스트 간 상태가 새지 않게 매번 초기화한다.
   setUp(() {
@@ -18,13 +23,23 @@ void main() {
     BleConnectionService.instance.debugWrites.clear();
   });
 
+  /// 기본 테스트 화면(800x600)은 가로로 넓고 세로가 짧아, 상단 일러스트 아래
+  /// 컨트롤이 화면 밖으로 밀린다 — 실제 대상 기기(Pixel 6, 411x914dp)로 맞춘다.
+  void usePhoneScreen(WidgetTester tester) {
+    tester.view.physicalSize = const Size(1080, 2400);
+    tester.view.devicePixelRatio = 2.625;
+    addTearDown(tester.view.reset);
+  }
+
   Future<void> turnOn(WidgetTester tester) async {
+    usePhoneScreen(tester);
     await tester.pumpWidget(const EswFanApp());
     await tester.tap(find.byIcon(Icons.power_settings_new));
     await tester.pumpAndSettle();
   }
 
   testWidgets('전원을 켜면 모드 화면이 나타나고, 다시 누르면 꺼진다', (tester) async {
+    usePhoneScreen(tester);
     await tester.pumpWidget(const EswFanApp());
 
     expect(find.text('전원 버튼을 눌러 시작하세요'), findsOneWidget);
@@ -61,21 +76,16 @@ void main() {
     await tester.tap(find.byType(Switch));
     await tester.pumpAndSettle();
 
-    // 첫 번째 세기 선택기(타겟 모드 공용)는 비활성화, 부위별 선택기는 활성화.
-    // (ListView 특성상 화면 밖 항목은 아직 빌드되지 않을 수 있다.)
+    // 공용 세기 선택기는 비활성화, 부위 그림은 활성화.
     // TargetModePage 내부로 범위를 좁혀, 홈 화면 상단의 기본/타겟 전환
     // SegmentedButton과 섞이지 않게 한다.
-    final selectors = tester
-        .widgetList<SegmentedButton<int>>(find.descendant(
-          of: find.byType(TargetModePage),
-          matching: find.byType(SegmentedButton<int>),
-        ))
-        .toList();
-    expect(selectors.first.onSelectionChanged, isNull);
-    expect(selectors.length, greaterThanOrEqualTo(2));
-    for (final selector in selectors.skip(1)) {
-      expect(selector.onSelectionChanged, isNotNull);
-    }
+    final selector = tester.widget<SegmentedButton<int>>(find.descendant(
+      of: find.byType(TargetModePage),
+      matching: find.byType(SegmentedButton<int>),
+    ));
+    expect(selector.onSelectionChanged, isNull);
+    expect(tester.widget<BodyPartFigure>(find.byType(BodyPartFigure)).enabled,
+        isTrue);
     expect(find.text('부위별 세기가 적용됩니다'), findsOneWidget);
   });
 
@@ -127,7 +137,7 @@ void main() {
       ))
       .toList();
 
-  testWidgets('부위별 세기는 부위 모드가 꺼져 있어도 보이고 비활성이다', (tester) async {
+  testWidgets('부위 그림은 부위 모드가 꺼져 있어도 보이고 비활성이다', (tester) async {
     await goToTarget(tester);
 
     expect(find.text('머리'), findsOneWidget);
@@ -135,11 +145,56 @@ void main() {
     expect(find.text('하체'), findsOneWidget);
 
     final selectors = targetSelectors(tester);
-    expect(selectors.length, 4); // 공용 1 + 부위 3
+    expect(selectors.length, 1); // 부위는 버튼이 아니라 그림으로 조작
     expect(selectors.first.onSelectionChanged, isNotNull); // 공용은 활성
-    for (final selector in selectors.skip(1)) {
-      expect(selector.onSelectionChanged, isNull); // 부위 행은 비활성
-    }
+    expect(tester.widget<BodyPartFigure>(find.byType(BodyPartFigure)).enabled,
+        isFalse);
+
+    // 비활성 상태에선 누른 채 밀어도 세기가 바뀌지 않고 전송도 없다.
+    final writes = BleConnectionService.instance.debugWrites..clear();
+    await tester.drag(
+        find.byKey(BodyPartFigure.partKey(0x02)), const Offset(200, 0));
+    await tester.pumpAndSettle();
+    expect(FanStateService.instance.bodyStrength(0x02), 1);
+    expect(writes, isEmpty);
+  });
+
+  testWidgets('부위를 누른 채 좌우로 밀면 세기가 바뀌어 전송된다', (tester) async {
+    final fan = FanStateService.instance;
+    final writes = BleConnectionService.instance.debugWrites;
+    await goToTarget(tester);
+    await tester.tap(find.byType(Switch));
+    await tester.pumpAndSettle();
+    writes.clear();
+
+    final upper = find.byKey(BodyPartFigure.partKey(0x02));
+
+    // 누르고 있는 동안만 확대(안내 문구 전환), 떼면 원래대로.
+    final press = await tester.startGesture(tester.getCenter(upper));
+    await tester.pump();
+    expect(find.text('좌우로 밀어 세기 조절'), findsOneWidget);
+    await press.up();
+    await tester.pumpAndSettle();
+    expect(find.text('부위를 누른 채 좌우로 밀기'), findsOneWidget);
+
+    // 왼쪽으로 밀면 약하게 — 상체 기본 1단 → 정지 (0 아래로는 안 내려감).
+    // 세 부위 모두 정지인 상태도 유효한 설정이다.
+    await tester.drag(upper, const Offset(-120, 0));
+    await tester.pumpAndSettle();
+    expect(fan.bodyStrength(0x02), 0);
+    expect(writes, [
+      [proto.charNoWind, 0x02, 0x00],
+    ]);
+
+    // 오른쪽으로 길게 밀면 세게 — 3단에서 멈춘다.
+    writes.clear();
+    await tester.drag(upper, const Offset(200, 0));
+    await tester.pumpAndSettle();
+    expect(fan.bodyStrength(0x02), 3);
+    expect(writes.last, [proto.charNoWind, 0x02, 0x03]);
+
+    // 확대된 부위의 좌우 드래그가 기본/타겟 페이지 스와이프로 새지 않는다.
+    expect(fan.page, 1);
   });
 
   testWidgets('인식 상태 카드가 RPi 보고를 반영한다', (tester) async {
@@ -180,17 +235,16 @@ void main() {
     expect(find.text('인식 중'), findsOneWidget);
   });
 
-  testWidgets('부위별 세기는 전부 정지(0)로 둘 수 있다', (tester) async {
+  testWidgets('타겟 모드는 Pixel 6 화면에서 스크롤 없이 한 화면에 들어간다', (tester) async {
     await goToTarget(tester);
-    await tester.tap(find.byType(Switch));
+    await tester.tap(find.byType(Switch)); // 부위 모드 ON (가장 긴 상태)
     await tester.pumpAndSettle();
 
-    // 부위 선택기(공용 다음 3개) 어디에도 비활성 단계가 없어야 한다.
-    for (final selector in targetSelectors(tester).skip(1)) {
-      for (final segment in selector.segments) {
-        expect(segment.enabled, isTrue);
-      }
-    }
+    final scrollable = tester.state<ScrollableState>(find.descendant(
+      of: find.byType(TargetModePage),
+      matching: find.byType(Scrollable),
+    ));
+    expect(scrollable.position.maxScrollExtent, 0);
   });
 
   testWidgets('풍량 선택기에 정지 상태가 표시된다', (tester) async {

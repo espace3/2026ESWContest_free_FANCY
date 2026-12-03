@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../services/fan_state_service.dart';
+import '../widgets/graphics/fan_graphic.dart';
 import '../widgets/wind_strength_selector.dart';
 
 /// 기본 모드 화면.
@@ -20,6 +21,9 @@ class BasicModePage extends StatelessWidget {
       builder: (context, _) => ListView(
         padding: const EdgeInsets.all(24),
         children: [
+          // 설정값(세기·회전)을 그대로 그리는 일러스트 — 선택 즉시 반응한다.
+          FanGraphic(strength: fan.basicStrength, oscillating: fan.rotating),
+          const SizedBox(height: 16),
           Text('회전', style: Theme.of(context).textTheme.titleMedium),
           const SizedBox(height: 8),
           SegmentedButton<bool>(

@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 
 import '../services/ble/ble_connection_service.dart';
+import '../services/demo_simulator.dart';
 import '../services/fan_state_service.dart';
 import 'basic_mode_page.dart';
 import 'ble_scan_page.dart';
@@ -61,7 +62,8 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
     // 화면 간 이동(스캔↔홈)은 lifecycle 이벤트가 아니라 영향 없다.
     if ((state == AppLifecycleState.paused ||
             state == AppLifecycleState.detached) &&
-        !_fan.powerOn) {
+        !_fan.powerOn &&
+        !kDemoMode) {
       _ble.disconnect();
     }
   }
@@ -158,7 +160,8 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
       key: const ValueKey('off'),
       mainAxisAlignment: MainAxisAlignment.center,
       children: [
-        Text('ESW 스마트 선풍기', style: Theme.of(context).textTheme.headlineSmall),
+        Text('개인 맞춤형 스마트 선풍기',
+            style: Theme.of(context).textTheme.headlineSmall),
         const SizedBox(height: 8),
         Text(
           '전원 버튼을 눌러 시작하세요',
@@ -171,7 +174,9 @@ class _HomePageState extends State<HomePage> with WidgetsBindingObserver {
             _ble.isConnected ? Icons.bluetooth_connected : Icons.bluetooth_disabled,
             size: 18,
           ),
-          label: Text(_ble.isConnected ? 'BLE 연결됨' : 'BLE 연결 설정'),
+          label: Text(kDemoMode
+              ? '데모 모드 (RPi 없이 시연)'
+              : (_ble.isConnected ? '선풍기 연결됨' : '선풍기 연결')),
           onPressed: () => Navigator.of(context).push(
             MaterialPageRoute(builder: (_) => const BleScanPage()),
           ),

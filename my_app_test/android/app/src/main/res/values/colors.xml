@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- 앱 아이콘 배경 = 시작(스플래시) 화면 배경 -->
+    <color name="ic_launcher_background">#F0FAF8</color>
+    <color name="splash_background">#F0FAF8</color>
+</resources>

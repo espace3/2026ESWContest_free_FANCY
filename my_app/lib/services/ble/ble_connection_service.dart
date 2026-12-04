@@ -3,7 +3,10 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:universal_ble/universal_ble.dart';
 
+import 'ble_event_tap.dart';
 import 'ble_protocol.dart' as proto;
+
+export 'ble_event_tap.dart';
 
 /// 연결 확립 전(서비스 발견 등 절차 중)에 상대가 연결을 닫은 경우.
 /// 이번 시도의 실패로 돌려 재시도/안내 경로를 타게 하려고 따로 둔다.
@@ -86,6 +89,9 @@ class BleConnectionService extends ChangeNotifier {
   /// 예기치 못한 끊김 후 자동 재연결 성공 (창 안).
   void Function()? onAutoReconnected;
 
+  /// 송수신 관찰자 — 평가용 앱만 꽂는다 (ble_event_tap.dart). 제품 앱은 null.
+  BleEventTap? tap;
+
   bool get isConnected => _deviceId != null;
 
   String? get deviceId => _deviceId;
@@ -109,11 +115,13 @@ class BleConnectionService extends ChangeNotifier {
     for (var attempt = 0; ; attempt++) {
       try {
         await _establish(id);
+        tap?.onEvent('connect', 'attempts=${attempt + 1} scan_rssi=${device.rssi}');
         break;
       } catch (e) {
         if (attempt >= _retryDelays.length) {
           // 마지막 시도까지 실패 — 걸어둔 구독을 정리하고 예외는 그대로 던져
           // 호출부(스캔 페이지)가 사용자에게 원인을 보여준다.
+          tap?.onEvent('connect_fail', 'attempts=${attempt + 1} $e');
           await _detachAttempt();
           rethrow;
         }
@@ -197,6 +205,7 @@ class BleConnectionService extends ChangeNotifier {
 
   void _onStatusValue(Uint8List value) {
     if (value.isEmpty) return;
+    tap?.onStatus(value);
     if (value[0] == proto.statusTypeEcho) {
       _resolveEcho(value);
     } else {
@@ -229,6 +238,8 @@ class BleConnectionService extends ChangeNotifier {
   /// [unexpected]면 자동 재연결을 시작한다.
   void _handleDrop(String id, String? name, {required bool unexpected}) {
     if (_deviceId != id) return; // 확립 전(pending) 끊김은 _listenConnection이 처리
+    tap?.onEvent(unexpected ? 'drop' : 'disconnect',
+        unexpected ? '예기치 못한 끊김 — 자동 재연결 시작' : '사용자 해제');
     _deviceId = null;
     _deviceName = null;
     _lastServices = const [];
@@ -260,11 +271,16 @@ class BleConnectionService extends ChangeNotifier {
       }
       if (_reconnectToken != token || _deviceId != null) return;
       _attach(id, name);
+      tap?.onEvent('reconnect', '자동 재연결 성공');
       debugPrint('BLE 자동 재연결 성공');
       onAutoReconnected?.call();
       return;
     }
-    if (_reconnectToken == token) await _detachAttempt(); // 마지막 시도의 구독 정리
+    if (_reconnectToken == token) {
+      await _detachAttempt(); // 마지막 시도의 구독 정리
+      tap?.onEvent('reconnect_giveup',
+          '${reconnectWindow.inSeconds}s 안에 재연결 실패 — 수동 연결 필요');
+    }
     debugPrint('BLE 자동 재연결 포기 — 수동 연결 필요');
   }
 
@@ -285,14 +301,19 @@ class BleConnectionService extends ChangeNotifier {
 
   Future<bool> _write(String charUuid, List<int> value) async {
     final id = _deviceId;
-    if (id == null) return false;
+    if (id == null) {
+      tap?.onWriteSkipped(_charNo(charUuid), value, '미연결');
+      return false;
+    }
     if (_debugFake) {
       debugWrites.add([_charNo(charUuid), ...value]);
       return true;
     }
+    final token = tap?.onWriteStart(_charNo(charUuid), value);
     final pending = _registerEcho(charUuid, value);
     try {
       await _writeRaw(id, charUuid, value);
+      tap?.onWriteDone(token, ok: true);
       return true;
     } catch (e) {
       // RPi 서버를 재시작하면 GATT handle 배치가 바뀔 수 있는데 Windows는
@@ -303,9 +324,11 @@ class BleConnectionService extends ChangeNotifier {
       try {
         _lastServices = await UniversalBle.discoverServices(id);
         await _writeRaw(id, charUuid, value);
+        tap?.onWriteDone(token, ok: true, error: '재시도 성공 (첫 실패: $e)');
         return true;
       } catch (e2) {
         debugPrint('BLE write 재시도 실패: $e2 — 연결 강제 해제');
+        tap?.onWriteDone(token, ok: false, error: '$e / 재시도: $e2');
         pending.timer.cancel();
         _pendingEchoes.remove(pending);
         await _forceDisconnect(id);
@@ -342,8 +365,11 @@ class BleConnectionService extends ChangeNotifier {
     try {
       final data =
           await UniversalBle.read(id, proto.serviceUuid, proto.statusCharUuid);
-      return proto.EswSnapshot.parse(data);
+      final snap = proto.EswSnapshot.parse(data);
+      tap?.onEvent('snapshot', '${snap ?? '파싱 실패: $data'}');
+      return snap;
     } catch (e) {
+      tap?.onEvent('snapshot_fail', '$e');
       debugPrint('스냅샷 read 실패: $e');
       return null;
     }
@@ -356,6 +382,7 @@ class BleConnectionService extends ChangeNotifier {
   /// 상태 조회에 의존하지 않는다. 이후 자동 재연결이 재발견까지 다시 하므로
   /// RPi 재시작으로 handle이 바뀐 경우도 회복된다.
   Future<void> _forceDisconnect(String id) async {
+    tap?.onEvent('force_disconnect', 'write 재시도 실패 — 연결 강제 해제');
     final name = _deviceName;
     _handleDrop(id, name, unexpected: true);
     try {

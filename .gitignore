@@ -12,3 +12,5 @@ fulltrack_state.json
 motor_state.json
 motor_state.json.tmp
 scripts/sim_body_patrol.py
+# main_test.py 평가 로그
+test_logs/

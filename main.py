@@ -42,9 +42,10 @@ main.py - 진입점: BLE GATT 서비스 + 전체 조립
          이동(조준점 ±--body-arrive 안에 들어오거나 --body-travel-max 경과) +
          체류(--body-dwell). 도착만 기다리면 데드존 정지 오차에 갇히므로
          시간 상한을 둔다.
-       보이지 않는 부위: 보이는 부위에서 머리→상체 벡터(측정, EMA)만큼 밀어
-         추정해 그쪽으로 간다 — 카메라가 헤드 위에 있어 하체를 겨누면 머리가,
-         머리를 겨누면 하체가 화면 밖으로 나가기 쉽다.
+       보이지 않는 부위: 확정된 적 있으면 기억한 절대각(팬·틸트)을 겨누고(사람이
+         움직이거나 대상이 바뀌면 초기화), 아니면 어깨→골반 몸통 방향으로 화면
+         끝까지 찾아간다 — 카메라가 헤드 위에 있어 하체를 겨누면 머리가, 머리를
+         겨누면 하체가 화면 밖으로 나가기 쉽다.
        풍속: 지금 겨누는 부위의 저장 세기. 대상 상실 중에는 공용 세기.
        대상 상실: 타겟 모드처럼 그 자리 대기. --body-lost-s 이상 이어지면
          마지막 머리/상체 조준 각도로 돌아가 기다린다(하체를 겨누다 놓쳐
@@ -400,16 +401,12 @@ def main() -> None:
                    help="경유 체류 시간 (s) — 머리·하체가 켜지고 상체만 0단일 때, 머리↔하체 "
                         "사이에서 상체에 바람 0으로 머무는 시간. 0 이면 멈추지 않고 "
                         "바람 0으로 지나가기만 한다")
-    p.add_argument("--body-estimate", choices=("torso", "vertical", "axis"), default="torso",
-                   help="겨눌 부위가 안 보일 때 찾는 방식. torso(기본): 어깨→골반 몸통 방향으로 "
-                        "화면 끝까지 (서기·앉기는 세로, 누우면 가로). vertical: 항상 세로. "
-                        "axis: 예전 몸 축 벡터 외삽 (앉은 자세에서 옆으로 튐)")
     p.add_argument("--body-confirm-frames", type=int, default=3,
                    help="이 프레임 수 연속 잡힌 부위는 확정 — 안 보여도 기억 위치를 겨눈다")
     p.add_argument("--body-hold-s", type=float, default=-1.0,
                    help="확정 부위 기억의 유효 시간 (s). 음수(기본) = 기한 없음 — 사람이 "
                         "움직이거나 대상을 잃을 때만 지운다. 0 = 기억 끔 (안 보이면 즉시 찾기)")
-    p.add_argument("--body-move-deg", type=float, default=8.0,
+    p.add_argument("--body-move-deg", type=float, default=10.0,
                    help="보이는 부위가 기억 위치에서 이 각도(°)를 넘게 벗어나면 사람이 움직인 "
                         "것으로 보고 기억을 지운다")
     p.add_argument("--body-gain-pan", type=float,

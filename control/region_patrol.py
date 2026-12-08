@@ -63,35 +63,20 @@ class RegionPatrolScenario:
 
     ── 보이지 않는 부위 ─────────────────────────────────────────────────────
     카메라는 헤드 위에 있어 하체를 겨눌 땐 머리가, 머리를 겨눌 땐 하체가 화면
-    밖으로 나가기 쉽다. 겨눌 부위가 안 보이면 estimate 방식에 따라 찾아간다.
+    밖으로 나가기 쉽다. 겨눌 부위가 안 보이면(그리고 기억도 없으면) 몸통 방향으로
+    찾아간다 (2026-12-08):
 
-    estimate="torso" (기본, 2026-12-08):
         몸통 방향 = 어깨 중점 → 골반 중점 (러너가 매 프레임 obs["torso"] 로 준다,
-        torso_frame()). 서거나 앉으면 세로, 누우면 가로다. 무릎이 옆으로 뻗은 앉은
-        자세에서도 어깨→골반은 세로라 방향이 오염되지 않는다. 찾는 부위가 안
-        보이면 보이는 부위에서 몸통 방향(하체 쪽이면 +, 머리 쪽이면 −)으로 **화면
-        끝 바로 바깥**까지만 목표를 잡는다. 상체에서 출발할 땐 조준점(가슴) 대신
-        어깨·골반 중앙(옆모습이면 보이는 어깨 하나 + 골반 하나의 중앙)에서 긋는다 — 멀리 외삽하지 않아 크게 튀지 않고,
-        부위가 화면에 들어오면 그 프레임부터 실측으로 바뀐다. 어깨·골반이 안
-        보이면 마지막 몸통 방향(처음엔 세로 아래)을 쓴다.
-        아래 "axis" 방식은 축을 머리→상체·상체→하체로 재서, 앉은 자세(무릎이 옆으로
-        뻗음)에서 축이 가로로 누워 하체를 놓치는 순간 헤드가 옆으로 돌아갔다
-        (실기 2026-12-08).
+        torso_frame()). 서거나 앉으면 세로, 누우면 가로다.
 
-    estimate="vertical": 방향을 항상 세로로 둔 torso (누운 자세 미지원).
-
-    estimate="axis" (예전 방식): 보이는 부위에서 **몸 축 벡터**로 위치를 추정:
-
-        부위 위치 = 보이는 부위 + (k[부위] - k[보이는 부위]) × 축 벡터
-        k = {머리 0, 상체 1, 하체 1 + lower_ratio}
-        축 벡터 = 상체 - 머리 (둘 다 보일 때 측정, EMA)
-
-    벡터라서 방향이 자세를 따라간다 — 누우면 가로가 된다. 가까이 가 실제로
-    잡히면 다음 프레임부터 실측 좌표로 바뀌므로 추정은 방향만 맞으면 된다.
-    lower_ratio(상체→하체 / 머리→상체 길이비)는 vision/pose_estimate.py 의
-    부위 정의(상체 = 어깨 중점 + 0.4 × 머리→어깨, 하체 = 무릎·발목 평균)로
-    성인 체형에서 약 4다. 화면 밖으로 크게 넘치는 추정은 어차피 틸트 리밋에
-    잘리므로 보수적으로 3을 쓴다.
+    보이는 부위에서 몸통 방향(찾는 부위가 순서상 아래면 +, 위면 −)으로 **화면 끝 바로
+    바깥**까지만 목표를 잡는다. 상체에서 출발할 땐 조준점(가슴) 대신 어깨·골반 중앙
+    (옆모습이면 보이는 어깨 하나 + 골반 하나의 중앙)에서 긋는다. 멀리 외삽하지 않아
+    크게 튀지 않고, 부위가 화면에 들어오면 그 프레임부터 실측으로 바뀐다. 어깨·골반이
+    안 보이면 마지막 몸통 방향(처음엔 세로 아래)을 쓴다.
+    예전에는 머리→상체·상체→하체로 잰 "몸 축 벡터"를 3~4배 외삽했는데, 앉은 자세
+    (무릎이 옆으로 뻗음)에서 축이 가로로 누워 하체를 놓치는 순간 헤드가 옆으로
+    돌아갔다 (실기 2026-12-08) — 걷어냈다. 이전 구현은 git 이력 (1929bce).
 
     ── 확정 부위 기억 ───────────────────────────────────────────────────────
     confirm_frames(3) 프레임 연속 잡힌 부위는 "확정"으로 보고, 그 뒤 안 보여도 찾기로
@@ -99,9 +84,11 @@ class RegionPatrolScenario:
     좌표가 아니라 그때의 정조준 절대각(현재 팬·틸트 + 오차)으로 기억해, 헤드가
     움직여도 틀어지지 않는다. 앉아 있는 사람은 대부분 가만히 있으므로 기한을 두지
     않고(hold_s=None), 다음 때만 지운다 (2026-12-08):
-      - 보이는 확정 부위가 기억에서 move_deg(8°) 넘게 move_frames(5) 연속 벗어남
+      - 보이는 확정 부위가 기억에서 move_deg(10°) 넘게 move_frames(5) 연속 벗어남
         = 사람이 움직임 → 전부 지우고 보이는 부위를 실시간으로 따라간다
-      - 대상 상실(lost_s) · 대상 교체(러너가 forget() 호출)
+      - 대상 교체(러너가 forget() 호출)
+    대상 상실(lost_s)로는 지우지 않는다 — 잠깐 가려졌다 같은 자리로 돌아오면 그대로
+    쓰고, 다른 자리면 위 움직임 판정이, 다른 사람이면 대상 교체가 지운다.
     하체가 한 프레임만 빠져도 목표가 화면 끝으로 튀어 틸트가 덜컥거리던 문제의 대책.
     move_deg 는 화면→각도 변환 오차(화각 보정 전 수 °)보다 커야 한다.
 
@@ -156,24 +143,18 @@ class RegionPatrolScenario:
         arrive_deg: float = 5.0,
         travel_max_s: float = 3.0,
         lost_s: float = 1.0,
-        lower_ratio: float = 3.0,
-        default_axis: tuple[float, float] = (0.0, 0.15),
-        axis_alpha: float = 0.3,
-        estimate: str = "torso",
+        torso_alpha: float = 0.3,
         edge_margin: float = 0.05,
         confirm_frames: int = 3,
         hold_s: float | None = None,
-        move_deg: float = 8.0,
+        move_deg: float = 10.0,
         move_frames: int = 5,
     ) -> None:
-        if estimate not in ("torso", "vertical", "axis"):
-            raise ValueError(f"estimate 는 torso|vertical|axis — {estimate!r}")
-        self.estimate = estimate
         self.edge_margin = edge_margin
         # 확정 부위 기억 — confirm_frames 프레임 연속 잡힌 부위는 안 보여도 마지막
         # 절대각(팬·틸트)을 계속 겨눈다. hold_s=None 이면 기한 없이, 사람이 움직였을
-        # 때(보이는 부위가 기억에서 move_deg 넘게 move_frames 연속 벗어남)·대상 상실·
-        # 대상 교체(forget()) 때만 지운다. 부위별
+        # 때(보이는 부위가 기억에서 move_deg 넘게 move_frames 연속 벗어남)·대상
+        # 교체(러너가 forget() 호출) 때만 지운다. 부위별
         # {"goal": (팬, 틸트), "t": 마지막 관측 시각, "streak": 연속 관측, "confirmed": bool}
         self.confirm_frames = confirm_frames
         self.hold_s = hold_s
@@ -181,6 +162,10 @@ class RegionPatrolScenario:
         self.move_frames = move_frames
         self._mem: dict[str, dict] = {}
         self._move_count = 0
+        # 상태줄용: 보이는 확정 부위의 '지금 위치 − 기억 위치' (°). 가만히 있을 때의
+        # 최댓값이 move_deg 를 정하는 근거다 — 그 1.5배 정도가 적당하다.
+        self.mem_dev = 0.0          # 이번 프레임
+        self.mem_dev_max = 0.0      # 마지막 초기화 이후 최대
         # 몸통 방향 (어깨 중점 → 골반 중점, 정규화 좌표). 처음엔 세로 아래.
         self.torso: tuple[float, float] = (0.0, 0.2)
         self._torso_center: tuple[float, float] | None = None   # 이번 프레임 몸통 중앙
@@ -196,10 +181,8 @@ class RegionPatrolScenario:
         self.arrive_deg = arrive_deg
         self.travel_max_s = travel_max_s
         self.lost_s = lost_s
-        self._k = {"head": 0.0, "upper": 1.0, "lower": 1.0 + lower_ratio}
-        self.axis_alpha = axis_alpha
-        # 머리→상체 벡터 (정규화 좌표). 처음엔 "화면 아래로, 2m 기준 대략" 값.
-        self.axis = default_axis
+        self._order = {"head": 0, "upper": 1, "lower": 2}   # 몸에서 위→아래 순서
+        self.torso_alpha = torso_alpha
 
         # 러너가 매 프레임 갱신하는 값들.
         self.allowed: set[str] = set(self.REGIONS)
@@ -266,50 +249,27 @@ class RegionPatrolScenario:
 
     # ── 좌표 ────────────────────────────────────────────────────────────────
 
-    def _update_axis(self, pts: dict) -> None:
-        """머리→상체 벡터를 이번 프레임 관측으로 갱신 (EMA)."""
-        if "head" in pts and "upper" in pts:
-            vx = pts["upper"][0] - pts["head"][0]
-            vy = pts["upper"][1] - pts["head"][1]
-        elif "upper" in pts and "lower" in pts:
-            span = self._k["lower"] - self._k["upper"]
-            vx = (pts["lower"][0] - pts["upper"][0]) / span
-            vy = (pts["lower"][1] - pts["upper"][1]) / span
-        else:
-            return
-        n = math.hypot(vx, vy)
-        if not 0.02 <= n <= 0.5:      # 오검출 방어 (부위가 겹치거나 튐)
-            return
-        a = self.axis_alpha
-        self.axis = (self.axis[0] + a * (vx - self.axis[0]),
-                     self.axis[1] + a * (vy - self.axis[1]))
-
     def _locate(self, region: str, pts: dict) -> tuple[float, float, str] | None:
         """부위의 화면 좌표. 보이면 실측, 안 보이면 가장 가까운 보이는 부위에서
-        축 벡터로 추정. 반환 (cx, cy, 출처 부위) — 출처가 자신이면 실측."""
+        몸통 방향으로 화면 끝까지 찾아간다. 반환 (cx, cy, 출처 부위) — 출처가 자신이면 실측."""
         if region in pts:
             return pts[region][0], pts[region][1], region
         if not pts:
             return None
-        src = min(pts, key=lambda r: abs(self._k[r] - self._k[region]))
-        d = self._k[region] - self._k[src]
-        if self.estimate in ("torso", "vertical"):
-            # 보이는 부위에서 몸통 방향(하체 쪽 +, 머리 쪽 −)으로 화면 끝 바로 바깥까지.
-            # vertical 은 방향을 항상 세로 아래로 둔 것과 같다.
-            vx, vy = self.torso if self.estimate == "torso" else (0.0, 1.0)
-            n = math.hypot(vx, vy)
-            if n < 1e-6:
-                vx, vy, n = 0.0, 1.0, 1.0
-            s = 1.0 if d > 0 else -1.0
-            vx, vy = s * vx / n, s * vy / n
-            x, y = pts[src]
-            if src == "upper" and self._torso_center is not None:
-                # 상체 조준점(가슴)은 몸통 위쪽이라 거기서 그으면 몸 밖으로 빗나가기
-                # 쉽다 — 출발점만 어깨·골반 중앙으로 (조준점은 그대로).
-                x, y = self._torso_center
-            return (*self._to_edge(x, y, vx, vy), src)
-        return (pts[src][0] + d * self.axis[0],
-                pts[src][1] + d * self.axis[1], src)
+        src = min(pts, key=lambda r: abs(self._order[r] - self._order[region]))
+        # 보이는 부위에서 몸통 방향(찾는 부위가 아래면 +, 위면 −)으로 화면 끝 바로 바깥까지
+        vx, vy = self.torso
+        n = math.hypot(vx, vy)
+        if n < 1e-6:
+            vx, vy, n = 0.0, 1.0, 1.0
+        s = 1.0 if self._order[region] > self._order[src] else -1.0
+        vx, vy = s * vx / n, s * vy / n
+        x, y = pts[src]
+        if src == "upper" and self._torso_center is not None:
+            # 상체 조준점(가슴)은 몸통 위쪽이라 거기서 그으면 몸 밖으로 빗나가기
+            # 쉽다 — 출발점만 어깨·골반 중앙으로 (조준점은 그대로).
+            x, y = self._torso_center
+        return (*self._to_edge(x, y, vx, vy), src)
 
     def _to_edge(self, x: float, y: float, vx: float, vy: float) -> tuple[float, float]:
         """(x, y)에서 (vx, vy) 방향으로 나아가 화면(± edge_margin) 밖으로 나가는 첫 점."""
@@ -330,7 +290,7 @@ class RegionPatrolScenario:
         n = math.hypot(*torso)
         if not 0.02 <= n <= 0.8:     # 오검출 방어 (어깨·골반이 겹치거나 튐)
             return
-        a = self.axis_alpha
+        a = self.torso_alpha
         self.torso = (self.torso[0] + a * (torso[0] - self.torso[0]),
                       self.torso[1] + a * (torso[1] - self.torso[1]))
 
@@ -340,6 +300,7 @@ class RegionPatrolScenario:
             self.events.append(f"기억 초기화 — {why}")
         self._mem.clear()
         self._move_count = 0
+        self.mem_dev = self.mem_dev_max = 0.0
 
     def _remember(self, pts: dict, cur_pan: float, cur_tilt: float, t: float) -> None:
         """이번 프레임에 잡힌 부위의 '정조준 절대각'(현재각 + 오차)을 기억한다.
@@ -349,11 +310,16 @@ class RegionPatrolScenario:
         goals = {r: (cur_pan + e[0], cur_tilt + e[1])
                  for r in pts for e in [self._errors(*pts[r])]}
         moved = False
+        dev = 0.0
         for r, g in goals.items():
             m = self._mem.get(r)
-            if m and m["confirmed"] and m["goal"] is not None and \
-                    math.hypot(g[0] - m["goal"][0], g[1] - m["goal"][1]) > self.move_deg:
-                moved = True
+            if m and m["confirmed"] and m["goal"] is not None:
+                d = math.hypot(g[0] - m["goal"][0], g[1] - m["goal"][1])
+                dev = max(dev, d)
+                if d > self.move_deg:
+                    moved = True
+        self.mem_dev = dev
+        self.mem_dev_max = max(self.mem_dev_max, dev)
         self._move_count = self._move_count + 1 if moved else 0
         if self._move_count >= self.move_frames:
             self.forget(f"사람이 움직임 (>{self.move_deg:g}°)")
@@ -427,7 +393,6 @@ class RegionPatrolScenario:
             if self.state != "lost" and t - self._miss_since >= self.lost_s:
                 self.state = "lost"
                 self._new_slot()
-                self.forget("대상 상실")
                 where = (f"pan {self._home[0]:+.1f}° tilt {self._home[1]:+.1f}°"
                          if self._home else "현재 자리")
                 self.events.append(f"대상 상실 → {where}에서 대기")
@@ -440,12 +405,9 @@ class RegionPatrolScenario:
             self.state = "move"
             self._new_slot()
             self.events.append(f"대상 재획득 → {route[self._i % len(route)]}부터 재개")
-        if self.estimate == "axis":
-            self._update_axis(pts)
-        else:
-            tf = obs.get("torso")
-            self._update_torso(tf["axis"] if tf else None)
-            self._torso_center = tf["center"] if tf else None
+        tf = obs.get("torso")
+        self._update_torso(tf["axis"] if tf else None)
+        self._torso_center = tf["center"] if tf else None
 
         self._remember(pts, cur_pan, cur_tilt, t)
         region = route[self._i % len(route)]

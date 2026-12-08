@@ -207,7 +207,6 @@ def _make_body_runner(detector, tracker, mc, fan, service, gains, args, web_stat
             target_cx=args.target_cx, target_cy=args.target_cy,
             dwell_s=args.body_dwell,
             pass_dwell_s=args.body_pass_dwell,
-            estimate=args.body_estimate,
             confirm_frames=args.body_confirm_frames,
             hold_s=None if args.body_hold_s < 0 else args.body_hold_s,
             move_deg=args.body_move_deg,
@@ -316,6 +315,7 @@ def _make_body_runner(detector, tracker, mc, fan, service, gains, args, web_stat
                           f"rg={scenario.active_region():<5} pan={cur_pan:+7.2f}° "
                           f"tilt={cur_tilt:+6.2f}° "
                           f"wind={f'{lv}단' if lv else '정지'} "
+                          f"mem={scenario.mem_dev:4.1f}/{scenario.mem_dev_max:4.1f}° "
                           f"fps={fps:4.1f} resp={resp.p50():3.0f}ms  ",
                           end="", flush=True)
                     last_log = time.time()

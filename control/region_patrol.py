@@ -93,6 +93,13 @@ class RegionPatrolScenario:
     성인 체형에서 약 4다. 화면 밖으로 크게 넘치는 추정은 어차피 틸트 리밋에
     잘리므로 보수적으로 3을 쓴다.
 
+    ── 깜빡임 (확정 부위 고수) ──────────────────────────────────────────────
+    confirm_frames(3) 프레임 연속 잡힌 부위는 "확정"으로 보고, 그 뒤 잠깐 안 보여도
+    hold_s(1 s) 동안은 찾기로 넘어가지 않고 마지막 위치를 계속 겨눈다. 위치는 화면
+    좌표가 아니라 그때의 정조준 절대각(현재 팬·틸트 + 오차)으로 기억해, 헤드가
+    움직여도 틀어지지 않는다. 하체가 한 프레임만 빠져도 목표가 화면 끝으로 튀어
+    틸트가 덜컥거리던 문제 (실기 2026-12-08). hold_s 가 지나면 찾기로 넘어간다.
+
     ── 부위 순환 ────────────────────────────────────────────────────────────
     세기가 1 이상인 부위를 PATROL_ORDER(head → upper → lower → upper) 순서로
     돈다. 예외로 머리·하체가 켜지고 상체만 꺼졌으면 상체를 경유한다 — 상체까지는
@@ -149,11 +156,19 @@ class RegionPatrolScenario:
         axis_alpha: float = 0.3,
         estimate: str = "torso",
         edge_margin: float = 0.05,
+        confirm_frames: int = 3,
+        hold_s: float = 1.0,
     ) -> None:
         if estimate not in ("torso", "vertical", "axis"):
             raise ValueError(f"estimate 는 torso|vertical|axis — {estimate!r}")
         self.estimate = estimate
         self.edge_margin = edge_margin
+        # 확정 부위 기억 — confirm_frames 프레임 연속 잡힌 부위는 잠깐 안 보여도(hold_s)
+        # 마지막 절대각(팬·틸트)을 계속 겨눈다. 부위별
+        # {"goal": (팬, 틸트), "t": 마지막 관측 시각, "streak": 연속 관측, "confirmed": bool}
+        self.confirm_frames = confirm_frames
+        self.hold_s = hold_s
+        self._mem: dict[str, dict] = {}
         # 몸통 방향 (어깨 중점 → 골반 중점, 정규화 좌표). 처음엔 세로 아래.
         self.torso: tuple[float, float] = (0.0, 0.2)
         self._torso_center: tuple[float, float] | None = None   # 이번 프레임 몸통 중앙
@@ -180,7 +195,7 @@ class RegionPatrolScenario:
 
         self.state = "move"            # move | dwell | lost
         self.events: list[str] = []
-        # 마지막 조준점 (오버레이용): {"cx", "cy", "estimated", "region"} 또는 None
+        # 마지막 조준점 (오버레이용): {"cx", "cy", "estimated", "held", "region"} 또는 None
         self.aim: dict | None = None
 
         self._i = 0
@@ -307,6 +322,46 @@ class RegionPatrolScenario:
         self.torso = (self.torso[0] + a * (torso[0] - self.torso[0]),
                       self.torso[1] + a * (torso[1] - self.torso[1]))
 
+    def _remember(self, pts: dict, cur_pan: float, cur_tilt: float, t: float) -> None:
+        """이번 프레임에 잡힌 부위의 '정조준 절대각'(현재각 + 오차)을 기억한다.
+        화면 좌표가 아니라 절대각이라, 헤드가 움직여도 기억한 위치가 틀어지지 않는다."""
+        for r in self.REGIONS:
+            m = self._mem.setdefault(r, {"goal": None, "t": None, "streak": 0,
+                                         "confirmed": False})
+            if r in pts:
+                ep, et = self._errors(*pts[r])
+                m["goal"] = (cur_pan + ep, cur_tilt + et)
+                m["t"] = t
+                m["streak"] += 1
+                if m["streak"] >= self.confirm_frames:
+                    m["confirmed"] = True
+            else:
+                m["streak"] = 0
+                if m["t"] is None or t - m["t"] > self.hold_s:
+                    m["confirmed"] = False
+
+    def _held(self, region: str, t: float) -> tuple[float, float] | None:
+        m = self._mem.get(region)
+        if m and m["confirmed"] and m["t"] is not None and t - m["t"] <= self.hold_s:
+            return m["goal"]
+        return None
+
+    def _aim_at(self, region: str, pts: dict, cur_pan: float, cur_tilt: float,
+                t: float) -> tuple[float, float, str, float, float]:
+        """(cx, cy, 출처, 팬 오차, 틸트 오차). 출처: 부위 자신 = 실측, "hold" = 확정
+        부위의 마지막 절대각 고수, 그 밖 = 그 부위에서 찾기(추정)."""
+        if region not in pts:
+            goal = self._held(region, t)
+            if goal is not None:
+                ep, et = goal[0] - cur_pan, goal[1] - cur_tilt
+                # 오버레이용 화면 위치 (직선 근사)
+                cx = self.target_cx + self.sign_pan * ep / self.fov_h
+                cy = self.target_cy + self.sign_tilt * et / self.fov_v
+                return cx, cy, "hold", ep, et
+        cx, cy, src = self._locate(region, pts)
+        ep, et = self._errors(cx, cy)
+        return cx, cy, src, ep, et
+
     def _errors(self, cx: float, cy: float) -> tuple[float, float]:
         ep = self.sign_pan * compute_pan_angle(cx - (self.target_cx - 0.5), self.fov_h)
         et = self.sign_tilt * compute_tilt_angle(cy - (self.target_cy - 0.5), self.fov_v)
@@ -353,9 +408,9 @@ class RegionPatrolScenario:
             self._update_torso(tf["axis"] if tf else None)
             self._torso_center = tf["center"] if tf else None
 
+        self._remember(pts, cur_pan, cur_tilt, t)
         region = route[self._i % len(route)]
-        cx, cy, src = self._locate(region, pts)
-        ep, et = self._errors(cx, cy)
+        cx, cy, src, ep, et = self._aim_at(region, pts, cur_pan, cur_tilt, t)
 
         # ── 슬롯 (이동 → 체류 → 다음 부위) ──
         if self._slot_start is None:
@@ -372,10 +427,11 @@ class RegionPatrolScenario:
             self._new_slot()
             self._slot_start = t
             region = route[self._i]
-            cx, cy, src = self._locate(region, pts)
-            ep, et = self._errors(cx, cy)
+            cx, cy, src, ep, et = self._aim_at(region, pts, cur_pan, cur_tilt, t)
+            how = ("" if src == region else " (기억 위치)" if src == "hold"
+                   else f" (추정←{src})")
             self.events.append(
-                f"[aim] {region}{'' if src == region else f' (추정←{src})'}"
+                f"[aim] {region}{how}"
                 f"{' (경유, 바람 0)' if self._passing(region) else ''} "
                 f"오차 pan{ep:+.1f}° tilt{et:+.1f}°")
 
@@ -385,7 +441,8 @@ class RegionPatrolScenario:
         if src == "upper" and not obs["chest"]["paired"]:
             ep = 0.0
 
-        self.aim = {"cx": cx, "cy": cy, "estimated": src != region, "region": region}
+        self.aim = {"cx": cx, "cy": cy, "estimated": src != region,
+                    "held": src == "hold", "region": region}
         pan_t = clamp_angle(cur_pan + self.gain_pan * ep, self.pan_min, self.pan_max)
         tilt_t = clamp_angle(cur_tilt + self.gain_tilt * et, self.tilt_min, self.tilt_max)
         if region in ("head", "upper") and src == region:

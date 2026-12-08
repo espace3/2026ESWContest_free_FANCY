@@ -101,7 +101,7 @@ def _draw_overlay(frame, people, target_idx, smoothed, fresh, scenario,
     """부위 모드 화면.
 
       시안 십자 + 파선   조준점 (target_cx/cy). 이 자리에 부위를 놓는 것이 목표다.
-      굵은 원            지금 겨누는 부위 (실측). 추정 위치면 굵은 X.
+      굵은 원            지금 겨누는 부위 (실측). 추정 위치면 굵은 X, 기억 위치(hold)면 마름모.
       가는 원            이번 프레임에 잡힌 나머지 부위.
       초록 선            겨누는 부위에서 조준점까지 = 남은 오차.
     """
@@ -125,13 +125,17 @@ def _draw_overlay(frame, people, target_idx, smoothed, fresh, scenario,
         # 추정 위치는 화면 밖일 수 있다 — 테두리에 붙여 방향만 보인다.
         c = (min(max(int(aim["cx"] * w), 0), w - 1),
              min(max(int(aim["cy"] * h), 0), h - 1))
-        if aim["estimated"]:
+        if aim.get("held"):          # 확정 부위의 기억 위치 (잠깐 안 보임)
+            cv2.drawMarker(vis, c, col, cv2.MARKER_DIAMOND, 22, 3)
+        elif aim["estimated"]:
             cv2.drawMarker(vis, c, col, cv2.MARKER_TILTED_CROSS, 22, 3)
         else:
             cv2.circle(vis, c, 14, col, 3)
         cv2.line(vis, c, (tx, ty), (0, 200, 60), 2)   # 남은 오차
     label = f"{scenario.state.upper()} region={active}"
-    if aim is not None and aim["estimated"]:
+    if aim is not None and aim.get("held"):
+        label += " (hold)"
+    elif aim is not None and aim["estimated"]:
         label += " (est)"
     cv2.putText(vis, label, (10, 24), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 210, 230), 2)
     cv2.putText(vis, f"pan {pan_cmd:+.1f}deg  tilt {tilt_cmd:+.1f}deg  fps {fps:.1f}",

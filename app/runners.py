@@ -208,6 +208,8 @@ def _make_body_runner(detector, tracker, mc, fan, service, gains, args, web_stat
             dwell_s=args.body_dwell,
             pass_dwell_s=args.body_pass_dwell,
             estimate=args.body_estimate,
+            confirm_frames=args.body_confirm_frames,
+            hold_s=args.body_hold_s,
             arrive_deg=args.body_arrive,
             travel_max_s=args.body_travel_max,
             lost_s=args.body_lost_s)

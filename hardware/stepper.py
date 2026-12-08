@@ -45,11 +45,10 @@ GPIO STEP/DIR 펄스를 내보내는 역할만 한다. 여기에 계산 로직�
     큐잉 시점에 확정 기록하므로 current_position()은 이동 중 실제 로터보다
     최대 _LOOKAHEAD_S+감속 시간만큼 앞설 수 있고, idle이 되면 일치한다.
 
-  - 램프: config 의 accel_deg_s2 가 있으면 가속도 일정 램프(_ramp_accel, 2026-12-08).
-    청크마다 "지금 감속해도 목표에서 설 수 있는 속도"를 √(f_start² + 2a·남은거리)로
-    계산해 속도를 정하므로, 짧은 이동은 자연히 최고 속도까지 못 오르고 삼각형
-    프로필이 된다. accel_deg_s2 가 없으면 예전 등스텝 램프(_ramp_steps) — 짧은
-    이동은 램프를 앞에서부터 잘라 쓰고, 2구간(120스텝) 미만은 f_start 로만 보낸다.
+  - 짧은 이동(가속+감속 거리 미달)은 램프를 앞에서부터 잘라 쓰고, 아주 짧으면
+    램프 없이 f_start 저속으로만 보낸다. 기어비 반영 후 이 경로는 pan 0.135°
+    (=2구간 120스텝) 미만의 잔이동만 탄다 — 몇 스텝까지 정확히/조용히
+    움직이는지 실측 필요.
 
   - 위치 기억(장부 영속화): 리밋 스위치·엔코더가 없어 절대 원점을 잴 수단이
     없으므로, 장부를 주기적으로 파일에 남겨 재시작 때 되살린다
@@ -66,7 +65,6 @@ GPIO STEP/DIR 펄스를 내보내는 역할만 한다. 여기에 계산 로직�
 
 from __future__ import annotations
 
-import math
 import os
 import threading
 import time
@@ -92,11 +90,6 @@ _CHUNK_S = 0.04       # 순항 청크 하나의 재생 시간 (초)
 _LOOKAHEAD_S = 0.09
 
 _DIR_SETUP_S = 0.001  # DIR 신호 셋업 타임
-
-# 가속도 일정 램프에서 청크 사이 주파수 변화 상한 (Hz). 청크 안은 고정 주파수라
-# 실제 램프는 이 폭의 계단이 된다 — 예전 등스텝 램프의 한 단(팬 420 Hz, 틸트 520 Hz)과
-# 같은 수준으로 둬서 "한 번에 뛰는 폭"은 검증된 범위 안에 머문다.
-_DF_MAX = 400
 
 def _open_chip_raw() -> int:
     """gpiochip 핸들을 연다 (Pi 5는 펌웨어에 따라 헤더 GPIO가 0 또는 4번)."""
@@ -214,12 +207,7 @@ class _Axis:
         self.deg_per_step = 360.0 / (spr * params["gear_ratio"])
         self.dir_for_positive = params["dir_for_positive"]
         self.f_start = params["f_start"]
-        self.f_max = params["f_max"]
-        # 가속도 일정 램프 (accel_deg_s2 가 있으면). steps/s² = Hz/s 로 바꿔 둔다.
-        # 없거나 0이면 아래 등스텝 램프(예전 방식)로 돈다 — config 한 줄로 되돌리기용.
-        accel = params.get("accel_deg_s2") or 0
-        self.accel = accel / self.deg_per_step if accel > 0 else 0.0
-        # 램프 한 구간의 스텝 수: 두 축 60스텝 — pan(1:27) ≈ 0.25°, tilt ≈ 0.073°
+        # 램프 한 구간의 스텝 수: 두 축 60스텝 — pan ≈ 0.0675°, tilt ≈ 0.073°
         self.seg_steps = params["ramp_steps_per_seg"]
         n_seg = params["ramp_segments"]
         # 첫 원소를 f_start 그대로 둬서 정지→기동 시 "f_start + 한 구간분" 만큼
@@ -366,109 +354,26 @@ class _Axis:
             return None
 
     def _execute(self, planned_target: int, delta: int) -> None:
-        """delta 방향으로 이동 (가속 → 순항 → 감속). 정지·역방향·종료면 감속까지만
-        마치고 리턴한다 — 바깥 루프(_run)가 새 목표로 재계획하므로 방향 전환은 자연히
-        "감속 → drain → DIR 변경 → 역방향 가속" 순서가 된다. 리턴 시점에는 항상 큐가
-        비어 있고 장부 = 실제 위치다.
-
-        램프는 accel_deg_s2 가 있으면 가속도 일정(_ramp_accel), 없으면 예전
-        등스텝 램프(_ramp_steps)."""
-        sign = 1 if delta > 0 else -1
-        dir_level = self.dir_for_positive if sign > 0 else 1 - self.dir_for_positive
-        lgpio.gpio_write(self.h, self.dir_pin, dir_level)
-        time.sleep(_DIR_SETUP_S)
-
-        self._planned = self._underrun_s = 0.0
-        self._chunks = self._underruns = 0
-        if self.accel > 0:
-            self._ramp_accel(sign)
-        else:
-            self._ramp_steps(planned_target, delta, sign)
-
-        self._drain()
-
-        # 20ms 미만 구간은 건너뛴다 — 청크 하나(_CHUNK_S=40ms)도 안 되는 잔이동은
-        # 고정 오버헤드가 드리프트 %를 지배해서 숫자가 오해를 부른다.
-        # 줄 앞의 \n: 추적 스크립트가 \r로 상태줄을 덮어쓰며 찍으므로 새 줄에서 시작해야 한다.
-        if self.timing and self._chunks and self._planned >= 0.02:
-            actual = time.monotonic() - self._t0
-            drift = actual - self._planned
-            print(f"\n[timing:{self.name}] {abs(delta):6d}스텝 청크{self._chunks:3d}  "
-                  f"계획 {self._planned * 1000:7.1f}ms  실측 {actual * 1000:7.1f}ms  "
-                  f"드리프트 {drift * 1000:+7.1f}ms ({100 * drift / self._planned:+5.1f}%)  "
-                  f"언더런 {self._underruns:2d}회 {self._underrun_s * 1000:5.1f}ms", flush=True)
-
-    def _brake_steps(self, f: float) -> float:
-        """주파수 f 에서 f_start 까지 가속도 일정으로 감속하는 데 드는 스텝 수 (v² = v0² + 2as)."""
-        return max(0.0, (f * f - self.f_start * self.f_start) / (2.0 * self.accel))
-
-    def _ramp_accel(self, sign: int) -> None:
-        """가속도 일정 램프 (2026-12-08). 청크마다 목표를 다시 읽고 다음 주파수를
-
-            f = min(f + a·dt,  f_max,  √(f_start² + 2a·(남은거리 − 이번 청크분)))
-
-        로 정한다 — 셋째 항은 "지금 감속을 시작해도 목표에서 f_start 로 설 수 있는
-        최고 속도"다. 그래서 같은 방향 연장·감속 중 재가속이 따로 처리할 것 없이 된다.
-
-        예전 등스텝 램프는 단마다 스텝 수가 같아 가속이 속도에 비례했다(팬 저속
-        ≈23°/s², 고속 ≈146°/s²) — 출발이 굼뜨고 위험은 토크가 약한 고속에 몰렸다.
-        여기서는 가속이 전 구간 a 로 같다.
-
-        청크 길이: 가감속 중에는 dt = min(_CHUNK_S, _DF_MAX / a) 로 짧게 잘라 청크
-        사이 주파수 변화를 _DF_MAX 이하로 둔다. f_max 순항 중에는 _CHUNK_S 길이로 보낸다
-        (큐잉 횟수를 예전 수준으로). 순항 청크도 감속분은 남겨 둔다.
-
-        목표가 감속 거리보다 가까이 당겨지거나 뒤로 가면(역방향·정지) 목표에서 급정지
-        하지 않는다 — 가속도 a 로 감속해 f_start 까지 내려온 뒤 리턴하고, 지나친
-        만큼은 _run 이 역방향으로 재계획한다 (급정지 = 탈조). 종료(close)도 같은 감속.
-        """
-        a = self.accel
-        fs = float(self.f_start)
-        dt = min(_CHUNK_S, _DF_MAX / a)
-        f = fs
-        first = True     # 정지 → 기동 첫 청크는 f_start 그대로 (2026-07-13 tilt 기동 탈조음 대책 유지)
-        while True:
-            with self.cond:
-                quit_ = self._quit
-                rest = (self.target_steps - self.pos_steps) * sign   # 진행 방향 기준 남은 거리
-            if quit_ or rest <= 0 or rest + 2 < self._brake_steps(f):
-                # 감속만 — 종료·역방향·목표 후퇴, 또는 이미 목표 안에 설 수 없는 속도
-                if f <= fs:
-                    break
-                f = max(fs, f - a * dt)
-                n = max(1, round(f * dt))
-                self._emit(int(f), n, sign)
-                continue
-            f_up = fs if first else min(f + a * dt, float(self.f_max))
-            first = False
-            # 제동 가능 속도: 이번 청크(f·dt 스텝)를 보낸 뒤에도 목표에서 설 수 있는 최대 f.
-            #   f² ≤ f_start² + 2a·(rest − f·dt)  →  f ≤ −a·dt + √((a·dt)² + f_start² + 2a·rest)
-            # (이차식을 정확히 풀어 둬야 가속→감속 전환점에서 주파수가 한 번에 덜 뚝 떨어진다)
-            adt = a * dt
-            f_brake = -adt + math.sqrt(adt * adt + fs * fs + 2.0 * a * rest)
-            f = max(fs, min(f_up, f_brake))
-            if f >= self.f_max:
-                # 순항 — 긴 청크, 단 감속분은 남긴다
-                n = min(round(f * _CHUNK_S), rest - math.ceil(self._brake_steps(f)))
-                n = max(n, round(f * dt))
-            else:
-                n = max(1, round(f * dt))
-            n = min(n, rest)                     # 수락한 목표는 넘지 않는다
-            self._emit(int(f), n, sign)
-            if n == rest:
-                break                            # 도착 — 제동 규칙상 이때 f ≈ f_start
-
-    def _ramp_steps(self, planned_target: int, delta: int, sign: int) -> None:
-        """예전 등스텝 램프 (accel_deg_s2 가 없을 때). 도중 목표 변경이 같은 방향
+        """delta 스텝만큼 이동 (가속 → 순항 → 감속). 도중 목표 변경이 같은 방향
         연장이면 감속 없이 갈아타고 계속 간다 — 남은 거리가 늘면 램프도 더 오른다
         (2026-07-30, 추적 중 매번 전체 감속→재가속하던 churn 제거).
         감속도 구간 단위로 나눠 보내며 구간마다 목표를 다시 본다 — 감속 도중 목표가
         같은 방향으로 다시 늘면 끝까지 서지 않고 그 자리에서 재가속한다 (2026-11-30,
         1:27 교체 후 감속분이 2.75°로 커져 회전·추적이 매 틱 정지→재기동하던 문제).
-        remaining ≥ 감속분 불변식을 항상 유지하므로 감속이 (마지막으로 수락한)
-        목표를 넘는 일은 없다."""
+        정지·역방향·종료면 감속까지만 마치고 리턴한다 — 바깥 루프(_run)가 새 목표로 재계획
+        하므로 방향 전환은 자연히 "감속 → drain → DIR 변경 → 역방향 가속" 순서가
+        된다. remaining ≥ 감속분 불변식을 항상 유지하므로 감속이 (마지막으로
+        수락한) 목표를 넘는 일은 없고, 리턴 시점에는 항상 큐가 비어 있고
+        장부 = 실제 위치다."""
+        sign = 1 if delta > 0 else -1
+        dir_level = self.dir_for_positive if sign > 0 else 1 - self.dir_for_positive
+        lgpio.gpio_write(self.h, self.dir_pin, dir_level)
+        time.sleep(_DIR_SETUP_S)
+
         remaining = abs(delta)
         climbed: list[int] = []  # 올라간 램프 단계 — 감속 시 역순 재생
+        self._planned = self._underrun_s = 0.0
+        self._chunks = self._underruns = 0
         stopping = False
 
         while True:
@@ -507,6 +412,19 @@ class _Axis:
                     # 다시 앞으로 늘면 위 분기로 재가속한다 (planned_target 은 그대로
                     # 두어 다음 청크 경계에서도 선점 확인이 계속 걸리게 한다).
                     remaining = len(climbed) * self.seg_steps
+
+        self._drain()
+
+        # 20ms 미만 구간은 건너뛴다 — 청크 하나(_CHUNK_S=40ms)도 안 되는 잔이동은
+        # 고정 오버헤드가 드리프트 %를 지배해서 숫자가 오해를 부른다.
+        # 줄 앞의 \n: 추적 스크립트가 \r로 상태줄을 덮어쓰며 찍으므로 새 줄에서 시작해야 한다.
+        if self.timing and self._chunks and self._planned >= 0.02:
+            actual = time.monotonic() - self._t0
+            drift = actual - self._planned
+            print(f"\n[timing:{self.name}] {abs(delta):6d}스텝 청크{self._chunks:3d}  "
+                  f"계획 {self._planned * 1000:7.1f}ms  실측 {actual * 1000:7.1f}ms  "
+                  f"드리프트 {drift * 1000:+7.1f}ms ({100 * drift / self._planned:+5.1f}%)  "
+                  f"언더런 {self._underruns:2d}회 {self._underrun_s * 1000:5.1f}ms", flush=True)
 
 
 class MotorController:

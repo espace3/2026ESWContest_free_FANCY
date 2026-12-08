@@ -209,7 +209,8 @@ def _make_body_runner(detector, tracker, mc, fan, service, gains, args, web_stat
             pass_dwell_s=args.body_pass_dwell,
             estimate=args.body_estimate,
             confirm_frames=args.body_confirm_frames,
-            hold_s=args.body_hold_s,
+            hold_s=None if args.body_hold_s < 0 else args.body_hold_s,
+            move_deg=args.body_move_deg,
             arrive_deg=args.body_arrive,
             travel_max_s=args.body_travel_max,
             lost_s=args.body_lost_s)
@@ -253,6 +254,7 @@ def _make_body_runner(detector, tracker, mc, fan, service, gains, args, web_stat
                     if (prev_center is not None and new_center is not None
                             and math.dist(new_center, prev_center) > DEFAULT_MATCH_RADIUS):
                         tracker.reset()  # 대상 교체 → 스무딩 리셋
+                        scenario.forget("대상 교체")   # 이전 사람의 부위 기억도 버린다
                     prev_center = new_center
                     chest = chest_point(kps, args.conf)
                     torso = torso_frame(kps, args.conf)   # 몸통 중앙·방향 (찾기 계산 전용)

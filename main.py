@@ -405,10 +405,13 @@ def main() -> None:
                         "화면 끝까지 (서기·앉기는 세로, 누우면 가로). vertical: 항상 세로. "
                         "axis: 예전 몸 축 벡터 외삽 (앉은 자세에서 옆으로 튐)")
     p.add_argument("--body-confirm-frames", type=int, default=3,
-                   help="이 프레임 수 연속 잡힌 부위는 확정 — 잠깐 안 보여도 기억 위치를 고수")
-    p.add_argument("--body-hold-s", type=float, default=1.0,
-                   help="확정 부위가 안 보일 때 기억 위치를 고수하는 시간 (s). 0 이면 끔 "
-                        "(안 보이는 즉시 찾기로)")
+                   help="이 프레임 수 연속 잡힌 부위는 확정 — 안 보여도 기억 위치를 겨눈다")
+    p.add_argument("--body-hold-s", type=float, default=-1.0,
+                   help="확정 부위 기억의 유효 시간 (s). 음수(기본) = 기한 없음 — 사람이 "
+                        "움직이거나 대상을 잃을 때만 지운다. 0 = 기억 끔 (안 보이면 즉시 찾기)")
+    p.add_argument("--body-move-deg", type=float, default=8.0,
+                   help="보이는 부위가 기억 위치에서 이 각도(°)를 넘게 벗어나면 사람이 움직인 "
+                        "것으로 보고 기억을 지운다")
     p.add_argument("--body-gain-pan", type=float,
                    default=_TRK.get("body_gain_pan", _TRK["gain"]["pan"]),
                    help="부위 모드 팬 게인 (타겟 모드는 --gain-pan). 틸트는 --gain-tilt 공용")
@@ -470,7 +473,7 @@ def main() -> None:
         sys.exit(1)
     if (args.body_dwell <= 0 or args.body_arrive <= 0 or args.body_travel_max <= 0
             or args.body_lost_s <= 0 or args.body_gain_pan <= 0
-            or args.body_confirm_frames < 1 or args.body_hold_s < 0 or args.body_pass_dwell < 0
+            or args.body_confirm_frames < 1 or args.body_move_deg <= 0 or args.body_pass_dwell < 0
             or args.body_deadzone_pan <= 0 or args.body_deadzone_tilt <= 0):
         print("[ERROR] --body-* 인자 범위가 잘못됐습니다 (help 참고)")
         sys.exit(1)

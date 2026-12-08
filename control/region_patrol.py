@@ -93,12 +93,17 @@ class RegionPatrolScenario:
     성인 체형에서 약 4다. 화면 밖으로 크게 넘치는 추정은 어차피 틸트 리밋에
     잘리므로 보수적으로 3을 쓴다.
 
-    ── 깜빡임 (확정 부위 고수) ──────────────────────────────────────────────
-    confirm_frames(3) 프레임 연속 잡힌 부위는 "확정"으로 보고, 그 뒤 잠깐 안 보여도
-    hold_s(1 s) 동안은 찾기로 넘어가지 않고 마지막 위치를 계속 겨눈다. 위치는 화면
+    ── 확정 부위 기억 ───────────────────────────────────────────────────────
+    confirm_frames(3) 프레임 연속 잡힌 부위는 "확정"으로 보고, 그 뒤 안 보여도 찾기로
+    넘어가지 않고 마지막 위치를 겨눈다 — 우선순위는 실측 > 기억 > 찾기. 위치는 화면
     좌표가 아니라 그때의 정조준 절대각(현재 팬·틸트 + 오차)으로 기억해, 헤드가
-    움직여도 틀어지지 않는다. 하체가 한 프레임만 빠져도 목표가 화면 끝으로 튀어
-    틸트가 덜컥거리던 문제 (실기 2026-12-08). hold_s 가 지나면 찾기로 넘어간다.
+    움직여도 틀어지지 않는다. 앉아 있는 사람은 대부분 가만히 있으므로 기한을 두지
+    않고(hold_s=None), 다음 때만 지운다 (2026-12-08):
+      - 보이는 확정 부위가 기억에서 move_deg(8°) 넘게 move_frames(5) 연속 벗어남
+        = 사람이 움직임 → 전부 지우고 보이는 부위를 실시간으로 따라간다
+      - 대상 상실(lost_s) · 대상 교체(러너가 forget() 호출)
+    하체가 한 프레임만 빠져도 목표가 화면 끝으로 튀어 틸트가 덜컥거리던 문제의 대책.
+    move_deg 는 화면→각도 변환 오차(화각 보정 전 수 °)보다 커야 한다.
 
     ── 부위 순환 ────────────────────────────────────────────────────────────
     세기가 1 이상인 부위를 PATROL_ORDER(head → upper → lower → upper) 순서로
@@ -157,18 +162,25 @@ class RegionPatrolScenario:
         estimate: str = "torso",
         edge_margin: float = 0.05,
         confirm_frames: int = 3,
-        hold_s: float = 1.0,
+        hold_s: float | None = None,
+        move_deg: float = 8.0,
+        move_frames: int = 5,
     ) -> None:
         if estimate not in ("torso", "vertical", "axis"):
             raise ValueError(f"estimate 는 torso|vertical|axis — {estimate!r}")
         self.estimate = estimate
         self.edge_margin = edge_margin
-        # 확정 부위 기억 — confirm_frames 프레임 연속 잡힌 부위는 잠깐 안 보여도(hold_s)
-        # 마지막 절대각(팬·틸트)을 계속 겨눈다. 부위별
+        # 확정 부위 기억 — confirm_frames 프레임 연속 잡힌 부위는 안 보여도 마지막
+        # 절대각(팬·틸트)을 계속 겨눈다. hold_s=None 이면 기한 없이, 사람이 움직였을
+        # 때(보이는 부위가 기억에서 move_deg 넘게 move_frames 연속 벗어남)·대상 상실·
+        # 대상 교체(forget()) 때만 지운다. 부위별
         # {"goal": (팬, 틸트), "t": 마지막 관측 시각, "streak": 연속 관측, "confirmed": bool}
         self.confirm_frames = confirm_frames
         self.hold_s = hold_s
+        self.move_deg = move_deg
+        self.move_frames = move_frames
         self._mem: dict[str, dict] = {}
+        self._move_count = 0
         # 몸통 방향 (어깨 중점 → 골반 중점, 정규화 좌표). 처음엔 세로 아래.
         self.torso: tuple[float, float] = (0.0, 0.2)
         self._torso_center: tuple[float, float] | None = None   # 이번 프레임 몸통 중앙
@@ -322,29 +334,55 @@ class RegionPatrolScenario:
         self.torso = (self.torso[0] + a * (torso[0] - self.torso[0]),
                       self.torso[1] + a * (torso[1] - self.torso[1]))
 
+    def forget(self, why: str = "") -> None:
+        """부위 기억을 전부 지운다 (사람이 움직임·대상 교체·상실)."""
+        if any(m.get("confirmed") for m in self._mem.values()) and why:
+            self.events.append(f"기억 초기화 — {why}")
+        self._mem.clear()
+        self._move_count = 0
+
     def _remember(self, pts: dict, cur_pan: float, cur_tilt: float, t: float) -> None:
         """이번 프레임에 잡힌 부위의 '정조준 절대각'(현재각 + 오차)을 기억한다.
-        화면 좌표가 아니라 절대각이라, 헤드가 움직여도 기억한 위치가 틀어지지 않는다."""
+        화면 좌표가 아니라 절대각이라, 헤드가 움직여도 기억한 위치가 틀어지지 않는다.
+        보이는 확정 부위가 기억에서 move_deg 넘게 move_frames 연속 벗어나면 사람이
+        움직인 것으로 보고 기억을 전부 지운다 — 그 뒤엔 보이는 부위를 실시간으로 따라간다."""
+        goals = {r: (cur_pan + e[0], cur_tilt + e[1])
+                 for r in pts for e in [self._errors(*pts[r])]}
+        moved = False
+        for r, g in goals.items():
+            m = self._mem.get(r)
+            if m and m["confirmed"] and m["goal"] is not None and \
+                    math.hypot(g[0] - m["goal"][0], g[1] - m["goal"][1]) > self.move_deg:
+                moved = True
+        self._move_count = self._move_count + 1 if moved else 0
+        if self._move_count >= self.move_frames:
+            self.forget(f"사람이 움직임 (>{self.move_deg:g}°)")
         for r in self.REGIONS:
             m = self._mem.setdefault(r, {"goal": None, "t": None, "streak": 0,
                                          "confirmed": False})
             if r in pts:
-                ep, et = self._errors(*pts[r])
-                m["goal"] = (cur_pan + ep, cur_tilt + et)
+                if m["confirmed"] and self._move_count:
+                    # 움직임 판정 대기 중엔 기억을 덮지 않는다 (잡음 한두 프레임이면 유지)
+                    m["streak"] += 1
+                    continue
+                m["goal"] = goals[r]
                 m["t"] = t
                 m["streak"] += 1
                 if m["streak"] >= self.confirm_frames:
                     m["confirmed"] = True
             else:
                 m["streak"] = 0
-                if m["t"] is None or t - m["t"] > self.hold_s:
+                if (self.hold_s is not None and m["t"] is not None
+                        and t - m["t"] > self.hold_s):
                     m["confirmed"] = False
 
     def _held(self, region: str, t: float) -> tuple[float, float] | None:
         m = self._mem.get(region)
-        if m and m["confirmed"] and m["t"] is not None and t - m["t"] <= self.hold_s:
-            return m["goal"]
-        return None
+        if not (m and m["confirmed"] and m["t"] is not None):
+            return None
+        if self.hold_s is not None and t - m["t"] > self.hold_s:
+            return None
+        return m["goal"]
 
     def _aim_at(self, region: str, pts: dict, cur_pan: float, cur_tilt: float,
                 t: float) -> tuple[float, float, str, float, float]:
@@ -389,6 +427,7 @@ class RegionPatrolScenario:
             if self.state != "lost" and t - self._miss_since >= self.lost_s:
                 self.state = "lost"
                 self._new_slot()
+                self.forget("대상 상실")
                 where = (f"pan {self._home[0]:+.1f}° tilt {self._home[1]:+.1f}°"
                          if self._home else "현재 자리")
                 self.events.append(f"대상 상실 → {where}에서 대기")

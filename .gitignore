@@ -14,3 +14,7 @@ motor_state.json.tmp
 scripts/sim_body_patrol.py
 # main_test.py 평가 로그
 test_logs/
+# 시뮬레이션·PC 검증용 스크립트 (로컬 전용, 2026-12-08)
+sim/
+# tools/calibrate_fov.py 측정 결과
+fov_calib*.csv

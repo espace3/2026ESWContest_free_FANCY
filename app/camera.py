@@ -340,7 +340,8 @@ class _RpicamVidCamera:
     _EOI = b"\xff\xd9"
     _MAX_BUF = 2_000_000  # 마커를 못 찾고 버퍼가 무한히 쌓이는 것 방지
 
-    def __init__(self, width: int, height: int, fps: int = 30, cam_idx: int = 0) -> None:
+    def __init__(self, width: int, height: int, fps: int = 30, cam_idx: int = 0,
+                 sensor_mode: str | None = None) -> None:
         import subprocess
         self.width = width
         self.height = height
@@ -357,11 +358,27 @@ class _RpicamVidCamera:
             "-n",                             # 미리보기 창 비활성화
             "--flush",                        # 버퍼링 최소화 (지연 감소)
         ]
+        if sensor_mode:
+            cmd += ["--mode", sensor_mode]    # 센서 모드 고정 (config camera.sensor_mode)
+        # stderr 는 버리지 않고 전용 스레드가 계속 읽는다 — 선택된 센서 모드를 찍어
+        # 화각을 매 실행 확인하기 위해서다. 안 읽으면 파이프가 차서 rpicam-vid 가 멎는다.
         self.proc = subprocess.Popen(
-            cmd, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, bufsize=0,
+            cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, bufsize=0,
         )
         self._buf = bytearray()
-        print(f"[camera] rpicam-vid MJPEG cam{cam_idx} ({width}x{height}@{fps}fps, pid={self.proc.pid})")
+        self.sensor_format: str | None = None
+        threading.Thread(target=self._drain_stderr, daemon=True,
+                         name="rpicam-stderr").start()
+        print(f"[camera] rpicam-vid MJPEG cam{cam_idx} ({width}x{height}@{fps}fps, "
+              f"mode={sensor_mode or '자동'}, pid={self.proc.pid})")
+
+    def _drain_stderr(self) -> None:
+        """rpicam-vid stderr 를 끝까지 읽어 버리면서 'Selected sensor format' 만 출력."""
+        for raw in iter(self.proc.stderr.readline, b""):
+            line = raw.decode("utf-8", "replace")
+            if self.sensor_format is None and "Selected sensor format:" in line:
+                self.sensor_format = line.split("Selected sensor format:")[1].split()[0]
+                print(f"[camera] 센서 모드 {self.sensor_format}")
 
     def read_jpeg(self) -> bytes | None:
         """스트림에서 가장 최신의 완결된 JPEG 프레임(SOI~EOI)을 찾아 반환한다.
@@ -424,12 +441,14 @@ def _open_camera(force_opencv, cam_idx, use_rpicam=True):
     --no-rpicam 으로 끄면 Picamera2 를 먼저 시도한다.
     """
     ccfg = CFG["camera"]
+    mode = ccfg.get("sensor_mode")   # "W:H:bit:packing" — 두 백엔드에 같은 센서 모드를 건다
 
     # --opencv 를 명시했으면 rpicam 도 건너뛴다 (개발 PC의 USB 웹캠 경로).
     if use_rpicam and not force_opencv:
         try:
             cam = _RpicamVidCamera(
-                ccfg["width"], ccfg["height"], ccfg.get("fps", 30), cam_idx=cam_idx)
+                ccfg["width"], ccfg["height"], ccfg.get("fps", 30), cam_idx=cam_idx,
+                sensor_mode=mode)
             return cam, "rpicam"
         except Exception as e:
             print(f"[camera] rpicam-vid 실패 → OpenCV ({e})")
@@ -438,10 +457,16 @@ def _open_camera(force_opencv, cam_idx, use_rpicam=True):
         try:
             from picamera2 import Picamera2
             pc = Picamera2(camera_num=cam_idx)
+            kw = {}
+            if mode:
+                # rpicam 과 같은 센서 모드 — 백엔드에 따라 화각이 달라지지 않게
+                w, h, bits = (int(v) for v in mode.split(":")[:3])
+                kw["sensor"] = {"output_size": (w, h), "bit_depth": bits}
             pc.configure(pc.create_preview_configuration(
-                main={"format": "RGB888", "size": (ccfg["width"], ccfg["height"])}))
+                main={"format": "RGB888", "size": (ccfg["width"], ccfg["height"])}, **kw))
             pc.start(); time.sleep(0.5)
-            print(f"[camera] Picamera2 cam{cam_idx} ({ccfg['width']}x{ccfg['height']})")
+            print(f"[camera] Picamera2 cam{cam_idx} ({ccfg['width']}x{ccfg['height']}, "
+                  f"sensor={pc.camera_configuration().get('sensor')})")
             return pc, "picamera2"
         except Exception as e:
             print(f"[camera] Picamera2 실패 → OpenCV ({e})")

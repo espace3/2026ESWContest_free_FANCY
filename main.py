@@ -396,9 +396,10 @@ def main() -> None:
     # 다음 부위로 넘어갔다.
     p.add_argument("--body-dwell", type=float, default=4.0,
                    help="부위 체류 시간 (s) — 도착(또는 최대 이동 시간) 후부터 센다")
-    p.add_argument("--body-pass-dwell", type=float, default=1.0,
+    p.add_argument("--body-pass-dwell", type=float, default=0.0,
                    help="경유 체류 시간 (s) — 머리·하체가 켜지고 상체만 0단일 때, 머리↔하체 "
-                        "사이에서 상체에 바람 0으로 머무는 시간")
+                        "사이에서 상체에 바람 0으로 머무는 시간. 0 이면 멈추지 않고 "
+                        "바람 0으로 지나가기만 한다")
     p.add_argument("--body-gain-pan", type=float,
                    default=_TRK.get("body_gain_pan", _TRK["gain"]["pan"]),
                    help="부위 모드 팬 게인 (타겟 모드는 --gain-pan). 틸트는 --gain-tilt 공용")

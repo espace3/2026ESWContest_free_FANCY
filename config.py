@@ -41,6 +41,12 @@ CFG: dict = {
         # 캡처 fps는 곧 추론 FPS의 상한이다. rpicam-vid 백엔드에 그대로 전달되고
         # (OpenCV는 드라이버가 무시할 수 있음), Picamera2 백엔드는 쓰지 않는다.
         "fps":    30,
+        # 센서 모드 고정 (rpicam-vid --mode W:H:bit:packing, Picamera2 sensor output_size).
+        # 지정하지 않으면 640x360 출력에 libcamera 가 1536x864 모드를 고르는데, 그 모드는
+        # 센서 가운데 3072x1728 만 읽는 크롭이라 화각이 가로·세로 2/3(≈79°×48°)로
+        # 줄어 있었다 (2026-12-08 rpicam-hello --list-cameras 로 확인). 2304x1296 은
+        # 2x2 비닝 전체 영역 = 렌즈 화각 그대로(102°×67°), 최대 56fps. None 이면 지정 안 함.
+        "sensor_mode": "2304:1296:10:P",
     },
 
     # ── 화각 (degree) — 위 _FOV_*_DEG 참고 ──────────────────────────────────

@@ -400,6 +400,10 @@ def main() -> None:
                    help="경유 체류 시간 (s) — 머리·하체가 켜지고 상체만 0단일 때, 머리↔하체 "
                         "사이에서 상체에 바람 0으로 머무는 시간. 0 이면 멈추지 않고 "
                         "바람 0으로 지나가기만 한다")
+    p.add_argument("--body-estimate", choices=("torso", "vertical", "axis"), default="torso",
+                   help="겨눌 부위가 안 보일 때 찾는 방식. torso(기본): 어깨→골반 몸통 방향으로 "
+                        "화면 끝까지 (서기·앉기는 세로, 누우면 가로). vertical: 항상 세로. "
+                        "axis: 예전 몸 축 벡터 외삽 (앉은 자세에서 옆으로 튐)")
     p.add_argument("--body-gain-pan", type=float,
                    default=_TRK.get("body_gain_pan", _TRK["gain"]["pan"]),
                    help="부위 모드 팬 게인 (타겟 모드는 --gain-pan). 틸트는 --gain-tilt 공용")

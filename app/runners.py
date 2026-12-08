@@ -36,7 +36,7 @@ from dbus_fast.constants import MessageType
 from dbus_fast.message import Message
 
 from config import CFG, TARGET_MODES
-from control.region_patrol import RegionPatrolScenario, region_wind_level
+from control.region_patrol import RegionPatrolScenario, region_wind_level, torso_frame
 from control.control_signal import HysteresisDeadzone
 from control.recognition_report import RecognitionReporter
 from vision.region_filter import RegionFilter
@@ -207,6 +207,7 @@ def _make_body_runner(detector, tracker, mc, fan, service, gains, args, web_stat
             target_cx=args.target_cx, target_cy=args.target_cy,
             dwell_s=args.body_dwell,
             pass_dwell_s=args.body_pass_dwell,
+            estimate=args.body_estimate,
             arrive_deg=args.body_arrive,
             travel_max_s=args.body_travel_max,
             lost_s=args.body_lost_s)
@@ -252,10 +253,12 @@ def _make_body_runner(detector, tracker, mc, fan, service, gains, args, web_stat
                         tracker.reset()  # 대상 교체 → 스무딩 리셋
                     prev_center = new_center
                     chest = chest_point(kps, args.conf)
+                    torso = torso_frame(kps, args.conf)   # 몸통 중앙·방향 (찾기 계산 전용)
                     tracker_input = {"detected": True,
                                      "regions": people[target_idx]["regions"]}
                 else:
                     chest = dict(_INVISIBLE, paired=False)
+                    torso = None
                     tracker_input = {"detected": False,
                                      "regions": {k: _INVISIBLE for k in RegionFilter.REGIONS}}
                 smoothed = tracker.update(tracker_input)
@@ -275,6 +278,7 @@ def _make_body_runner(detector, tracker, mc, fan, service, gains, args, web_stat
                     "t": t0, "pos": (cur_pan, cur_tilt),
                     "target_idx": target_idx, "chest": chest,
                     "regions": smoothed, "fresh": fresh,
+                    "torso": torso,
                 })
                 for ev in scenario.events:
                     print(f"\n[E2E] {ev}")

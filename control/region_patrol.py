@@ -42,6 +42,8 @@ class RegionPatrolScenario:
       "chest": {cx, cy, visible, paired},   # 어깨 중점 (이번 프레임 원시 관측)
       "regions": {head/upper/lower: {cx, cy, visible}},  # 스무딩 좌표
       "fresh": {head/upper/lower: bool},    # 이번 프레임 실관측 여부
+      "torso": {"center": (x, y), "axis": (dx, dy)} | None,
+               # 어깨·골반으로 잰 몸통 (이번 프레임, torso_frame()) — 찾기 계산 전용, 선택
     }
 
     ── 조준 ────────────────────────────────────────────────────────────────
@@ -61,8 +63,24 @@ class RegionPatrolScenario:
 
     ── 보이지 않는 부위 ─────────────────────────────────────────────────────
     카메라는 헤드 위에 있어 하체를 겨눌 땐 머리가, 머리를 겨눌 땐 하체가 화면
-    밖으로 나가기 쉽다. 겨눌 부위가 안 보이면 보이는 부위에서 **몸 축 벡터**로
-    위치를 추정해 그쪽으로 간다:
+    밖으로 나가기 쉽다. 겨눌 부위가 안 보이면 estimate 방식에 따라 찾아간다.
+
+    estimate="torso" (기본, 2026-12-08):
+        몸통 방향 = 어깨 중점 → 골반 중점 (러너가 매 프레임 obs["torso"] 로 준다,
+        torso_frame()). 서거나 앉으면 세로, 누우면 가로다. 무릎이 옆으로 뻗은 앉은
+        자세에서도 어깨→골반은 세로라 방향이 오염되지 않는다. 찾는 부위가 안
+        보이면 보이는 부위에서 몸통 방향(하체 쪽이면 +, 머리 쪽이면 −)으로 **화면
+        끝 바로 바깥**까지만 목표를 잡는다. 상체에서 출발할 땐 조준점(가슴) 대신
+        어깨·골반 중앙(옆모습이면 보이는 어깨 하나 + 골반 하나의 중앙)에서 긋는다 — 멀리 외삽하지 않아 크게 튀지 않고,
+        부위가 화면에 들어오면 그 프레임부터 실측으로 바뀐다. 어깨·골반이 안
+        보이면 마지막 몸통 방향(처음엔 세로 아래)을 쓴다.
+        아래 "axis" 방식은 축을 머리→상체·상체→하체로 재서, 앉은 자세(무릎이 옆으로
+        뻗음)에서 축이 가로로 누워 하체를 놓치는 순간 헤드가 옆으로 돌아갔다
+        (실기 2026-12-08).
+
+    estimate="vertical": 방향을 항상 세로로 둔 torso (누운 자세 미지원).
+
+    estimate="axis" (예전 방식): 보이는 부위에서 **몸 축 벡터**로 위치를 추정:
 
         부위 위치 = 보이는 부위 + (k[부위] - k[보이는 부위]) × 축 벡터
         k = {머리 0, 상체 1, 하체 1 + lower_ratio}
@@ -129,7 +147,16 @@ class RegionPatrolScenario:
         lower_ratio: float = 3.0,
         default_axis: tuple[float, float] = (0.0, 0.15),
         axis_alpha: float = 0.3,
+        estimate: str = "torso",
+        edge_margin: float = 0.05,
     ) -> None:
+        if estimate not in ("torso", "vertical", "axis"):
+            raise ValueError(f"estimate 는 torso|vertical|axis — {estimate!r}")
+        self.estimate = estimate
+        self.edge_margin = edge_margin
+        # 몸통 방향 (어깨 중점 → 골반 중점, 정규화 좌표). 처음엔 세로 아래.
+        self.torso: tuple[float, float] = (0.0, 0.2)
+        self._torso_center: tuple[float, float] | None = None   # 이번 프레임 몸통 중앙
         self.fov_h, self.fov_v = fov_h_deg, fov_v_deg
         self.pan_min, self.pan_max = pan_min, pan_max
         self.tilt_min, self.tilt_max = tilt_min, tilt_max
@@ -239,8 +266,46 @@ class RegionPatrolScenario:
             return None
         src = min(pts, key=lambda r: abs(self._k[r] - self._k[region]))
         d = self._k[region] - self._k[src]
+        if self.estimate in ("torso", "vertical"):
+            # 보이는 부위에서 몸통 방향(하체 쪽 +, 머리 쪽 −)으로 화면 끝 바로 바깥까지.
+            # vertical 은 방향을 항상 세로 아래로 둔 것과 같다.
+            vx, vy = self.torso if self.estimate == "torso" else (0.0, 1.0)
+            n = math.hypot(vx, vy)
+            if n < 1e-6:
+                vx, vy, n = 0.0, 1.0, 1.0
+            s = 1.0 if d > 0 else -1.0
+            vx, vy = s * vx / n, s * vy / n
+            x, y = pts[src]
+            if src == "upper" and self._torso_center is not None:
+                # 상체 조준점(가슴)은 몸통 위쪽이라 거기서 그으면 몸 밖으로 빗나가기
+                # 쉽다 — 출발점만 어깨·골반 중앙으로 (조준점은 그대로).
+                x, y = self._torso_center
+            return (*self._to_edge(x, y, vx, vy), src)
         return (pts[src][0] + d * self.axis[0],
                 pts[src][1] + d * self.axis[1], src)
+
+    def _to_edge(self, x: float, y: float, vx: float, vy: float) -> tuple[float, float]:
+        """(x, y)에서 (vx, vy) 방향으로 나아가 화면(± edge_margin) 밖으로 나가는 첫 점."""
+        m = self.edge_margin
+        steps = []
+        for p, v in ((x, vx), (y, vy)):
+            if v > 1e-9:
+                steps.append((1.0 + m - p) / v)
+            elif v < -1e-9:
+                steps.append((-m - p) / v)
+        k = max(0.0, min(steps)) if steps else 0.0
+        return x + k * vx, y + k * vy
+
+    def _update_torso(self, torso: tuple[float, float] | None) -> None:
+        """어깨 중점 → 골반 중점 벡터로 몸통 방향을 갱신 (EMA)."""
+        if torso is None:
+            return
+        n = math.hypot(*torso)
+        if not 0.02 <= n <= 0.8:     # 오검출 방어 (어깨·골반이 겹치거나 튐)
+            return
+        a = self.axis_alpha
+        self.torso = (self.torso[0] + a * (torso[0] - self.torso[0]),
+                      self.torso[1] + a * (torso[1] - self.torso[1]))
 
     def _errors(self, cx: float, cy: float) -> tuple[float, float]:
         ep = self.sign_pan * compute_pan_angle(cx - (self.target_cx - 0.5), self.fov_h)
@@ -281,7 +346,12 @@ class RegionPatrolScenario:
             self.state = "move"
             self._new_slot()
             self.events.append(f"대상 재획득 → {route[self._i % len(route)]}부터 재개")
-        self._update_axis(pts)
+        if self.estimate == "axis":
+            self._update_axis(pts)
+        else:
+            tf = obs.get("torso")
+            self._update_torso(tf["axis"] if tf else None)
+            self._torso_center = tf["center"] if tf else None
 
         region = route[self._i % len(route)]
         cx, cy, src = self._locate(region, pts)
@@ -321,6 +391,28 @@ class RegionPatrolScenario:
         if region in ("head", "upper") and src == region:
             self._home = (pan_t, tilt_t)
         return pan_t, tilt_t
+
+
+def torso_frame(keypoints: list[dict], conf_thr: float) -> dict | None:
+    """어깨·골반으로 잰 몸통 — 찾기 계산 전용 (조준점은 바꾸지 않는다).
+
+      center = 어깨 중점과 골반 중점의 중앙 (정면이면 4점 중앙, 옆모습이면 보이는
+               어깨 하나 + 골반 하나의 중앙)
+      axis   = 어깨 중점 → 골반 중점 벡터 (서기·앉기는 세로, 누우면 가로)
+
+    어깨·골반이 각각 하나 이상 잡혀야 한다. 없으면 None. 정규화 좌표.
+    keypoints 는 vision/pose_estimate.py 형식 (COCO 17, 5·6 어깨, 11·12 골반)."""
+    def mid(idxs):
+        pts = [(keypoints[i]["x"], keypoints[i]["y"])
+               for i in idxs if keypoints[i]["conf"] >= conf_thr]
+        if not pts:
+            return None
+        return (sum(p[0] for p in pts) / len(pts), sum(p[1] for p in pts) / len(pts))
+    sh, hip = mid((5, 6)), mid((11, 12))
+    if sh is None or hip is None:
+        return None
+    return {"center": ((sh[0] + hip[0]) / 2, (sh[1] + hip[1]) / 2),
+            "axis": (hip[0] - sh[0], hip[1] - sh[1])}
 
 
 def region_wind_level(scenario: RegionPatrolScenario, levels: dict[str, int],

@@ -137,20 +137,30 @@ def _make_sweeper(mc, args):
     """
     span, lead, period = args.rotate_span, args.rotate_lead, 0.05
 
+    # 회전 모드는 추적만큼 빠를 필요가 없다 — 팬 f_max 를 추적용으로 올려도(2026-12-08,
+    # 6000 Hz) 스윕은 예전 속도(rotate_max_hz)로 묶는다. 나갈 때 상한을 풀어 타겟 모드는
+    # 전체 속도를 쓴다.
+    rotate_hz = CFG["stepper"]["pan"].get("rotate_max_hz")
+
     def _run(stop_event):
-        pos = mc.current_position()[0]
-        direction = -1.0 if pos > 0 else 1.0
-        print(f"[E2E] 회전 스윕 시작 — pan ±{span:g}° (0° 기준, 모터 순항 속도), tilt 0°")
-        while not stop_event.is_set():
+        mc.set_pan_max_hz(rotate_hz)
+        try:
             pos = mc.current_position()[0]
-            # 반전은 실제 위치로 판정한다 (span 밖에서 진입해도 범위 쪽으로 걸어온다).
-            if pos >= span:
-                direction = -1.0
-            elif pos <= -span:
-                direction = 1.0
-            # 목표는 항상 lead 만큼 앞 — 모터가 큐를 비우지 않아 연속으로 돈다.
-            mc.move_to(pos + direction * lead, 0.0)
-            stop_event.wait(period)
+            direction = -1.0 if pos > 0 else 1.0
+            print(f"[E2E] 회전 스윕 시작 — pan ±{span:g}° (0° 기준, 팬 상한 "
+                  f"{rotate_hz or '없음'} Hz), tilt 0°")
+            while not stop_event.is_set():
+                pos = mc.current_position()[0]
+                # 반전은 실제 위치로 판정한다 (span 밖에서 진입해도 범위 쪽으로 걸어온다).
+                if pos >= span:
+                    direction = -1.0
+                elif pos <= -span:
+                    direction = 1.0
+                # 목표는 항상 lead 만큼 앞 — 모터가 큐를 비우지 않아 연속으로 돈다.
+                mc.move_to(pos + direction * lead, 0.0)
+                stop_event.wait(period)
+        finally:
+            mc.set_pan_max_hz(None)
 
     return _run
 
@@ -196,6 +206,7 @@ def _make_body_runner(detector, tracker, mc, fan, service, gains, args, web_stat
             invert_pan=args.invert_pan, invert_tilt=args.invert_tilt,
             target_cx=args.target_cx, target_cy=args.target_cy,
             dwell_s=args.body_dwell,
+            pass_dwell_s=args.body_pass_dwell,
             arrive_deg=args.body_arrive,
             travel_max_s=args.body_travel_max,
             lost_s=args.body_lost_s)
@@ -210,8 +221,13 @@ def _make_body_runner(detector, tracker, mc, fan, service, gains, args, web_stat
         resp = LatencyStat("영상 처리 지연(프레임→모터 명령)")
         t_prev = time.time()
         last_log = 0.0
+        body_hz = CFG["stepper"]["pan"].get("body_max_hz")
         print(f"[E2E] 부위 순환 추적 시작 — 체류 {args.body_dwell:g}s, "
-              f"도착 ±{args.body_arrive:g}° (최대 이동 {args.body_travel_max:g}s)")
+              f"도착 ±{args.body_arrive:g}° (최대 이동 {args.body_travel_max:g}s), "
+              f"팬 게인 {gain_pan:g} · 상한 {body_hz or '없음'} Hz")
+        # 부위 모드는 타겟 모드만큼 빠를 필요가 없다 — 팬 순항을 예전 속도로 묶고,
+        # 나갈 때(finally) 풀어 타겟 모드는 전체 f_max 를 쓴다.
+        mc.set_pan_max_hz(body_hz)
         try:
             while not stop_event.is_set():
                 t0 = time.time()
@@ -311,6 +327,7 @@ def _make_body_runner(detector, tracker, mc, fan, service, gains, args, web_stat
             # 다음 러너가 카메라를 쓰면 넘겨주고, 아니면 ModeSupervisor 가 닫는다.
             print(f"\n[측정] {resp.summary()}")
             fan.set_speed(0)
+            mc.set_pan_max_hz(None)
 
     return _run
 

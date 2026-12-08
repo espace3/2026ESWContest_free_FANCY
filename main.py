@@ -391,8 +391,17 @@ def main() -> None:
                         "커야 최고 속도로 순항한다. 속도에는 영향 없다 — 스윕 "
                         "속도는 모터 순항 속도(f_max)로 고정된다.")
     # ── 부위 모드 (0x03) — docstring 5, control/region_patrol.py ──
-    p.add_argument("--body-dwell", type=float, default=2.0,
+    # 2.0 → 4.0 (2026-12-08): 풍속은 부위가 바뀌는 순간(이동 시작) 새 세기로 바뀌는데,
+    # AC 팬 모터가 새 풍속에 도달하는 데 몇 초 걸려 2초 체류로는 바람이 바뀌기 전에
+    # 다음 부위로 넘어갔다.
+    p.add_argument("--body-dwell", type=float, default=4.0,
                    help="부위 체류 시간 (s) — 도착(또는 최대 이동 시간) 후부터 센다")
+    p.add_argument("--body-pass-dwell", type=float, default=1.0,
+                   help="경유 체류 시간 (s) — 머리·하체가 켜지고 상체만 0단일 때, 머리↔하체 "
+                        "사이에서 상체에 바람 0으로 머무는 시간")
+    p.add_argument("--body-gain-pan", type=float,
+                   default=_TRK.get("body_gain_pan", _TRK["gain"]["pan"]),
+                   help="부위 모드 팬 게인 (타겟 모드는 --gain-pan). 틸트는 --gain-tilt 공용")
     p.add_argument("--body-arrive", type=float, default=5.0,
                    help="도착 판정 오차 (° — 두 축 모두 이 안이면 체류 시작). "
                         "데드존이 남기는 정지 오차(팬 1.0×0.3/0.3 = 1°)보다 커야 한다")
@@ -450,15 +459,15 @@ def main() -> None:
         print("[ERROR] --rotate-lead는 0보다 커야 합니다")
         sys.exit(1)
     if (args.body_dwell <= 0 or args.body_arrive <= 0 or args.body_travel_max <= 0
-            or args.body_lost_s <= 0
+            or args.body_lost_s <= 0 or args.body_gain_pan <= 0 or args.body_pass_dwell < 0
             or args.body_deadzone_pan <= 0 or args.body_deadzone_tilt <= 0):
         print("[ERROR] --body-* 인자 범위가 잘못됐습니다 (help 참고)")
         sys.exit(1)
     if not 0 < args.deadzone_release <= 1:
         print("[ERROR] --deadzone-release 는 0 초과 1 이하여야 합니다")
         sys.exit(1)
-    _pan_rest = args.body_deadzone_pan * args.deadzone_release / args.gain_pan if args.gain_pan > 0 else 0
-    if args.gain_pan > 0 and args.body_arrive <= _pan_rest:
+    _pan_rest = args.body_deadzone_pan * args.deadzone_release / args.body_gain_pan
+    if args.body_arrive <= _pan_rest:
         # 데드존이 남기는 정지 오차가 도착 문턱보다 크면 도착이 안 돼
         # 매 슬롯 --body-travel-max 를 다 기다린다.
         print(f"[WARN] --body-arrive({args.body_arrive:g}°)가 팬 정지 오차 "
@@ -503,7 +512,7 @@ def main() -> None:
                 fan_cm = FanRelay(CFG, handle=mc.h)  # gpiochip 핸들 공유 (mc보다 먼저 닫혀야 함)
 
             with fan_cm as fan:  # mc보다 먼저 닫힘 — 공유 핸들이 살아있을 때 전부 오픈
-                body_gains = (args.gain_pan, args.gain_tilt)
+                body_gains = (args.body_gain_pan, args.gain_tilt)
                 # 일반 타겟 모드(0x02)도 인식 상태를 보고하도록 디텍터를 감싼다.
                 reporting_detector = _ReportingDetector(detector)
                 cam_lease = CameraLease(args)  # 카메라 러너끼리 카메라를 넘겨준다

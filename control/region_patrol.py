@@ -77,7 +77,9 @@ class RegionPatrolScenario:
 
     ── 부위 순환 ────────────────────────────────────────────────────────────
     세기가 1 이상인 부위를 PATROL_ORDER(head → upper → lower → upper) 순서로
-    돈다. 한 부위의 슬롯은
+    돈다. 예외로 머리·하체가 켜지고 상체만 꺼졌으면 상체를 바람 0으로 잠깐
+    (pass_dwell_s) 들렀다 간다 — 그냥 지나치면 하체·머리 세기의 바람이 상체를
+    훑기 때문이다 (_passing). 한 부위의 슬롯은
 
         이동: 부위가 조준점 ± arrive_deg 안에 들어오거나 travel_max_s 가 지나면 끝
         체류: 그때부터 dwell_s
@@ -119,6 +121,7 @@ class RegionPatrolScenario:
         invert_pan: bool = False,
         invert_tilt: bool = False,
         dwell_s: float = 2.0,
+        pass_dwell_s: float = 1.0,
         arrive_deg: float = 5.0,
         travel_max_s: float = 3.0,
         lost_s: float = 1.0,
@@ -134,6 +137,7 @@ class RegionPatrolScenario:
         self.sign_tilt = -1.0 if invert_tilt else 1.0
         self.target_cx, self.target_cy = target_cx, target_cy
         self.dwell_s = dwell_s
+        self.pass_dwell_s = pass_dwell_s
         self.arrive_deg = arrive_deg
         self.travel_max_s = travel_max_s
         self.lost_s = lost_s
@@ -160,10 +164,18 @@ class RegionPatrolScenario:
 
     # ── 경로 ────────────────────────────────────────────────────────────────
 
+    def _passing(self, region: str) -> bool:
+        """꺼진(세기 0) 부위인데 경로에 들르는 경우 — 머리·하체가 켜지고 상체만 꺼진
+        때의 상체. 머리↔하체를 오갈 때 어차피 지나가는 자리라, 그냥 지나치면 하체·머리
+        세기의 바람이 상체를 훑는다. 대신 바람 0으로 잠깐(pass_dwell_s) 멈췄다 간다
+        (2026-12-08). 순환 순서상 두 부위 사이에 끼는 건 상체뿐이라 이 경우만 있다."""
+        return (region == "upper" and region not in self.allowed
+                and {"head", "lower"} <= self.allowed)
+
     def _route(self) -> list[str]:
-        """켜진 부위만 PATROL_ORDER 순서로. 전부 꺼져 있으면 상체에 머문다
-        (바람은 0 — 조준만 유지)."""
-        on = [r for r in self.PATROL_ORDER if r in self.allowed]
+        """켜진 부위만 PATROL_ORDER 순서로 (+ _passing 인 상체). 전부 꺼져 있으면
+        상체에 머문다 (바람은 0 — 조준만 유지)."""
+        on = [r for r in self.PATROL_ORDER if r in self.allowed or self._passing(r)]
         route = [r for i, r in enumerate(on) if i == 0 or r != on[i - 1]]
         if len(route) > 1 and route[0] == route[-1]:
             route.pop()
@@ -281,8 +293,9 @@ class RegionPatrolScenario:
             if arrived or t - self._slot_start >= self.travel_max_s:
                 self._dwell_since = t
                 self.state = "dwell"
+        dwell = self.pass_dwell_s if self._passing(region) else self.dwell_s
         if (len(route) > 1 and self._dwell_since is not None
-                and t - self._dwell_since >= self.dwell_s):
+                and t - self._dwell_since >= dwell):
             self._i = (self._i + 1) % len(route)
             self._new_slot()
             self._slot_start = t
@@ -290,7 +303,8 @@ class RegionPatrolScenario:
             cx, cy, src = self._locate(region, pts)
             ep, et = self._errors(cx, cy)
             self.events.append(
-                f"[aim] {region}{'' if src == region else f' (추정←{src})'} "
+                f"[aim] {region}{'' if src == region else f' (추정←{src})'}"
+                f"{' (경유, 바람 0)' if self._passing(region) else ''} "
                 f"오차 pan{ep:+.1f}° tilt{et:+.1f}°")
 
         # 상체의 cx 는 어깨 중점 기반이라, 한쪽 어깨만 잡힌 프레임에선 어깨폭

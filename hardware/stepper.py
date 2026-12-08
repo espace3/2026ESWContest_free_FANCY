@@ -212,10 +212,13 @@ class _Axis:
         n_seg = params["ramp_segments"]
         # 첫 원소를 f_start 그대로 둬서 정지→기동 시 "f_start + 한 구간분" 만큼
         # 튀는 순간 점프를 없앤다 (2026-07-13, tilt 기동 시 탈조음 원인).
-        self.ramp = [params["f_start"]] + [
+        self.ramp_full = [params["f_start"]] + [
             int(params["f_start"] + (params["f_max"] - params["f_start"]) * (i + 1) / n_seg)
             for i in range(n_seg)
         ]
+        # 실제로 쓰는 램프 — set_max_hz()로 윗단을 잘라 모드별 최고 속도를 낮출 수 있다.
+        # 리스트 참조를 통째로 바꾸므로(원자적) 락 없이 워커가 읽어도 된다.
+        self.ramp = self.ramp_full
 
         lgpio.gpio_claim_output(self.h, self.dir_pin, 0)
         lgpio.gpio_claim_output(self.h, self.step_pin, 0)
@@ -246,6 +249,16 @@ class _Axis:
         with self.cond:
             self.target_steps = steps
             self.cond.notify_all()
+
+    def set_max_hz(self, hz: int | None) -> None:
+        """최고 주파수 상한. None 이면 config f_max 그대로. 가속(단폭)은 바꾸지 않고
+        램프 윗단만 잘라낸다 — 상한보다 낮은 단 + 상한 자체를 마지막 단으로 둔다.
+        다음 이동(_execute 시작)부터 적용된다."""
+        if hz is None or hz >= self.ramp_full[-1]:
+            self.ramp = self.ramp_full
+        else:
+            hz = max(int(hz), self.ramp_full[0])
+            self.ramp = [f for f in self.ramp_full if f < hz] + [hz]
 
     def stop(self) -> None:
         """현재 송출 확정 위치에서 더 진행하지 않도록 감속 정지를 요청한다.
@@ -372,16 +385,17 @@ class _Axis:
 
         remaining = abs(delta)
         climbed: list[int] = []  # 올라간 램프 단계 — 감속 시 역순 재생
+        ramp = self.ramp         # 이동 하나 동안은 같은 램프 (set_max_hz 는 다음 이동부터)
         self._planned = self._underrun_s = 0.0
         self._chunks = self._underruns = 0
         stopping = False
 
         while True:
             decel_reserve = len(climbed) * self.seg_steps
-            if (not stopping and len(climbed) < len(self.ramp)
+            if (not stopping and len(climbed) < len(ramp)
                     and remaining >= decel_reserve + 2 * self.seg_steps):
                 # 가속 — 오른 뒤에도 감속분이 남을 때만 한 구간 오른다
-                f = self.ramp[len(climbed)]
+                f = ramp[len(climbed)]
                 self._emit(f, self.seg_steps, sign)
                 climbed.append(f)
                 remaining -= self.seg_steps
@@ -598,6 +612,11 @@ class MotorController:
         # 각도 → 최근접 정수 스텝 (반올림 오차는 1스텝 = pan 0.1125° 미만)
         self.pan.set_target_steps(round(pan_angle_deg / self.pan.deg_per_step))
         self.tilt.set_target_steps(round(tilt_angle_deg / self.tilt.deg_per_step))
+
+    def set_pan_max_hz(self, hz: int | None) -> None:
+        """팬 최고 주파수 상한 (None = config f_max). 회전 모드처럼 추적보다 느려도
+        되는 모드에서 쓴다 — 가속은 그대로, 순항 속도만 낮아진다. 다음 이동부터 적용."""
+        self.pan.set_max_hz(hz)
 
     def stop(self) -> None:
         """두 축에 현재 송출 확정 위치 기준의 감속 정지를 요청한다.

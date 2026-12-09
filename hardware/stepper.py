@@ -45,10 +45,13 @@ GPIO STEP/DIR 펄스를 내보내는 역할만 한다. 여기에 계산 로직�
     큐잉 시점에 확정 기록하므로 current_position()은 이동 중 실제 로터보다
     최대 _LOOKAHEAD_S+감속 시간만큼 앞설 수 있고, idle이 되면 일치한다.
 
+  - 가감속은 S자 표(_build_ramp, 2026-12-09) — 가속 시간을 같은 시간 구간으로
+    나누고 구간 주파수를 코사인 곡선으로 올린다. 처음·끝은 완만하고 가운데서
+    빠르게 변한다. 모드별 상한(set_max_hz)은 같은 최대 가속도로 다시 만든 S자 표를
+    쓰고, 이동 도중에 상한이 바뀌어도 그 자리에서 새 표로 갈아탄다.
+
   - 짧은 이동(가속+감속 거리 미달)은 램프를 앞에서부터 잘라 쓰고, 아주 짧으면
-    램프 없이 f_start 저속으로만 보낸다. 기어비 반영 후 이 경로는 pan 0.135°
-    (=2구간 120스텝) 미만의 잔이동만 탄다 — 몇 스텝까지 정확히/조용히
-    움직이는지 실측 필요.
+    램프 없이 f_start 저속으로만 보낸다 (첫 구간 두 개분 미만의 잔이동).
 
   - 위치 기억(장부 영속화): 리밋 스위치·엔코더가 없어 절대 원점을 잴 수단이
     없으므로, 장부를 주기적으로 파일에 남겨 재시작 때 되살린다
@@ -65,8 +68,11 @@ GPIO STEP/DIR 펄스를 내보내는 역할만 한다. 여기에 계산 로직�
 
 from __future__ import annotations
 
+import bisect
+import math
 import os
 import threading
+from typing import NamedTuple
 import time
 
 import lgpio
@@ -189,6 +195,39 @@ def _policy_of(tid: int) -> int:
         return -1
 
 
+class _Ramp(NamedTuple):
+    """S자 가감속 표. reserve[k] = 램프 k단계까지 올랐을 때 정지에 필요한 스텝 수."""
+    freqs: list[int]
+    steps: list[int]
+    reserve: list[int]
+
+
+def _build_ramp(f_start: int, f_top: int, ramp_time: float, levels: int) -> _Ramp:
+    """S자 가감속 표 — f_start 에서 f_top 까지 ramp_time 초에 오른다.
+
+    가속 시간을 levels 개의 같은 시간 구간으로 나누고 i번째 구간 주파수를
+
+        f_i = f_start + (f_top - f_start) × (1 - cos(π·i/(levels-1))) / 2
+
+    로 정한다. 처음·끝 구간은 주파수가 조금씩, 가운데는 크게 바뀐다 — 시간축으로
+    보면 속도가 S자로 오른다. 구간 스텝 수는 f_i × (ramp_time/levels) 라 저속
+    구간은 짧고 고속 구간은 길다. 최대 가속도(가운데)는 π/2 × (f_top-f_start)/ramp_time.
+
+    예전 등스텝 표(구간마다 60스텝)는 저속 구간일수록 시간이 길어 800 Hz 근처에서
+    오래 머물렀다 — 방향 전환 때 멈칫해 보이던 원인. 첫 구간은 f_start 그대로라
+    정지→기동 시 순간 점프가 없다 (2026-07-13, 틸트 기동 탈조음 원인).
+    """
+    levels = max(2, int(levels))
+    dt = ramp_time / levels
+    freqs = [round(f_start + (f_top - f_start) * (1 - math.cos(math.pi * i / (levels - 1))) / 2)
+             for i in range(levels)]
+    steps = [max(1, round(f * dt)) for f in freqs]
+    reserve = [0]
+    for n in steps:
+        reserve.append(reserve[-1] + n)
+    return _Ramp(freqs, steps, reserve)
+
+
 class _Axis:
     """한 축의 위치 장부 + 워커 스레드.
 
@@ -207,17 +246,12 @@ class _Axis:
         self.deg_per_step = 360.0 / (spr * params["gear_ratio"])
         self.dir_for_positive = params["dir_for_positive"]
         self.f_start = params["f_start"]
-        # 램프 한 구간의 스텝 수: 두 축 60스텝 — pan ≈ 0.0675°, tilt ≈ 0.073°
-        self.seg_steps = params["ramp_steps_per_seg"]
-        n_seg = params["ramp_segments"]
-        # 첫 원소를 f_start 그대로 둬서 정지→기동 시 "f_start + 한 구간분" 만큼
-        # 튀는 순간 점프를 없앤다 (2026-07-13, tilt 기동 시 탈조음 원인).
-        self.ramp_full = [params["f_start"]] + [
-            int(params["f_start"] + (params["f_max"] - params["f_start"]) * (i + 1) / n_seg)
-            for i in range(n_seg)
-        ]
-        # 실제로 쓰는 램프 — set_max_hz()로 윗단을 잘라 모드별 최고 속도를 낮출 수 있다.
-        # 리스트 참조를 통째로 바꾸므로(원자적) 락 없이 워커가 읽어도 된다.
+        self.f_max = params["f_max"]
+        self._ramp_time = params["ramp_time"]
+        self._ramp_levels = params["ramp_levels"]
+        self.ramp_full = _build_ramp(self.f_start, self.f_max, self._ramp_time, self._ramp_levels)
+        # 실제로 쓰는 램프 — set_max_hz()로 모드별 최고 속도를 낮춘 표로 바꾼다.
+        # 참조를 통째로 바꾸므로(원자적) 락 없이 워커가 읽어도 된다.
         self.ramp = self.ramp_full
 
         lgpio.gpio_claim_output(self.h, self.dir_pin, 0)
@@ -251,14 +285,18 @@ class _Axis:
             self.cond.notify_all()
 
     def set_max_hz(self, hz: int | None) -> None:
-        """최고 주파수 상한. None 이면 config f_max 그대로. 가속(단폭)은 바꾸지 않고
-        램프 윗단만 잘라낸다 — 상한보다 낮은 단 + 상한 자체를 마지막 단으로 둔다.
-        다음 이동(_execute 시작)부터 적용된다."""
-        if hz is None or hz >= self.ramp_full[-1]:
+        """최고 주파수 상한. None 이면 config f_max 그대로.
+
+        상한까지 오르는 S자 표를 새로 만든다. 가속 시간을 (상한-f_start)/(f_max-f_start)
+        비율로 줄여 최대 가속도는 원래 표와 같다. 이동 중이어도 워커가 다음 청크
+        경계에서 갈아탄다 — 지금 상한보다 빠르면 원래 표로 상한 아래까지 감속한 뒤
+        새 표로 넘어간다 (_switch_ramp)."""
+        if hz is None or hz >= self.f_max:
             self.ramp = self.ramp_full
         else:
-            hz = max(int(hz), self.ramp_full[0])
-            self.ramp = [f for f in self.ramp_full if f < hz] + [hz]
+            hz = max(int(hz), self.f_start + 1)
+            t = self._ramp_time * (hz - self.f_start) / (self.f_max - self.f_start)
+            self.ramp = _build_ramp(self.f_start, hz, t, self._ramp_levels)
 
     def stop(self) -> None:
         """현재 송출 확정 위치에서 더 진행하지 않도록 감속 정지를 요청한다.
@@ -354,6 +392,23 @@ class _Axis:
         while lgpio.tx_busy(self.h, self.step_pin, lgpio.TX_PWM):
             time.sleep(0.005)
 
+    def _switch_ramp(self, ramp: _Ramp, climbed: list[int], remaining: int):
+        """이동 중 상한이 바뀌었을 때 새 표로 갈아탄다 (워커 스레드, 청크 경계).
+
+        반환: (쓸 표, 올라간 단계, slowing). 지금 주파수가 새 상한보다 높으면 아직 못
+        갈아탄다 — 원래 표 그대로 slowing=True 를 돌려줘 가속·순항 없이 한 구간씩
+        감속하게 한다 (남은 거리는 그대로라 목표는 잃지 않는다). 상한 아래로 내려오면
+        새 표에서 지금 주파수 이하인 단계까지 오른 것으로 보고 이어 간다. 그 단계의
+        감속분이 남은 거리보다 크면 단계를 낮춰 목표를 넘지 않게 한다."""
+        new = self.ramp
+        cur = climbed[-1] if climbed else 0
+        if cur > new.freqs[-1]:
+            return ramp, climbed, True
+        j = bisect.bisect_right(new.freqs, cur)
+        while j > 0 and new.reserve[j] > remaining:
+            j -= 1
+        return new, list(new.freqs[:j]), False
+
     def _retarget(self, sign: int, decel_reserve: int):
         """선점 시 새 목표 판정. 진행 방향 그대로면서 감속 여유(decel_reserve)가
         남는 목표면 (새 목표, 새 남은 스텝)을 반환 — 호출자는 그대로 이어 간다.
@@ -385,21 +440,23 @@ class _Axis:
 
         remaining = abs(delta)
         climbed: list[int] = []  # 올라간 램프 단계 — 감속 시 역순 재생
-        ramp = self.ramp         # 이동 하나 동안은 같은 램프 (set_max_hz 는 다음 이동부터)
+        ramp = self.ramp         # 지금 쓰는 표 — set_max_hz 로 바뀌면 청크 경계에서 갈아탄다
         self._planned = self._underrun_s = 0.0
         self._chunks = self._underruns = 0
         stopping = False
+        slowing = False          # 상한이 내려가 지금 주파수가 새 상한보다 높음 — 감속만
 
         while True:
-            decel_reserve = len(climbed) * self.seg_steps
-            if (not stopping and len(climbed) < len(ramp)
-                    and remaining >= decel_reserve + 2 * self.seg_steps):
-                # 가속 — 오른 뒤에도 감속분이 남을 때만 한 구간 오른다
-                f = ramp[len(climbed)]
-                self._emit(f, self.seg_steps, sign)
+            k = len(climbed)
+            decel_reserve = ramp.reserve[k]
+            if (not stopping and not slowing and k < len(ramp.freqs)
+                    and remaining >= ramp.reserve[k + 1] + ramp.steps[k]):
+                # 가속 — 오른 뒤에도 (늘어난) 감속분이 남을 때만 한 구간 오른다
+                f, n = ramp.freqs[k], ramp.steps[k]
+                self._emit(f, n, sign)
                 climbed.append(f)
-                remaining -= self.seg_steps
-            elif not stopping and remaining > decel_reserve:
+                remaining -= n
+            elif not stopping and not slowing and remaining > decel_reserve:
                 # 순항 — 감속분은 남겨둔다. 짧은 이동(램프 미진입)은 f_start
                 # 저속으로만 나간다 (어떤 이동량이든 처리).
                 cruise_f = climbed[-1] if climbed else self.f_start
@@ -409,15 +466,16 @@ class _Axis:
             elif climbed:
                 # 감속 한 구간 — 구간마다 목표 연장을 확인해 다시 오를 수 있다
                 f = climbed.pop()
-                self._emit(f, self.seg_steps, sign)
-                remaining -= self.seg_steps
+                n = ramp.steps[len(climbed)]
+                self._emit(f, n, sign)
+                remaining -= n
             else:
                 break  # 램프를 다 내려옴 = 목표 도달(또는 정지 지점)
 
             if self._quit:
                 stopping = True   # 종료 — 감속만 마치고 리턴 (재가속 없음)
             elif self._preempted(planned_target):
-                new_plan = self._retarget(sign, len(climbed) * self.seg_steps)
+                new_plan = self._retarget(sign, ramp.reserve[len(climbed)])
                 if new_plan is not None:
                     # 같은 방향 연장 — 감속 중이었어도 다시 순항·가속으로 돌아간다
                     planned_target, remaining = new_plan
@@ -425,7 +483,9 @@ class _Axis:
                     # 정지·역방향·감속 여유 부족 — 지금부터 감속. 감속 도중 목표가
                     # 다시 앞으로 늘면 위 분기로 재가속한다 (planned_target 은 그대로
                     # 두어 다음 청크 경계에서도 선점 확인이 계속 걸리게 한다).
-                    remaining = len(climbed) * self.seg_steps
+                    remaining = ramp.reserve[len(climbed)]
+            if not stopping and self.ramp is not ramp:
+                ramp, climbed, slowing = self._switch_ramp(ramp, climbed, remaining)
 
         self._drain()
 

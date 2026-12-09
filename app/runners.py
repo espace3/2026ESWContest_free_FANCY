@@ -137,8 +137,8 @@ def _make_sweeper(mc, args):
     """
     span, lead, period = args.rotate_span, args.rotate_lead, 0.05
 
-    # 회전 모드는 추적만큼 빠를 필요가 없다 — 팬 f_max 를 추적용으로 올려도(2026-12-08,
-    # 6000 Hz) 스윕은 예전 속도(rotate_max_hz)로 묶는다. 나갈 때 상한을 풀어 타겟 모드는
+    # 회전 모드는 추적만큼 빠를 필요가 없다 — 팬 f_max 를 추적용으로 올려도(2026-12-08~09,
+    # 7200 Hz) 스윕은 예전 속도(rotate_max_hz)로 묶는다. 나갈 때 상한을 풀어 타겟 모드는
     # 전체 속도를 쓴다.
     rotate_hz = CFG["stepper"]["pan"].get("rotate_max_hz")
 

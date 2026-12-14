@@ -669,13 +669,14 @@ class MotorController:
         """목표 각도로 이동 시작 — 논블로킹, 즉시 리턴. 이동 중 다시 부르면
         최신 목표로 갈아탄다. control_signal에서 이미 회전 금지 구역
         밖으로 clamp된 각도가 들어온다고 가정한다 (여기서는 재계산하지 않음)."""
-        # 각도 → 최근접 정수 스텝 (반올림 오차는 1스텝 = pan 0.1125° 미만)
+        # 각도 → 최근접 정수 스텝 (반올림 오차는 1스텝 = pan 0.0042°, tilt 0.0012° 미만)
         self.pan.set_target_steps(round(pan_angle_deg / self.pan.deg_per_step))
         self.tilt.set_target_steps(round(tilt_angle_deg / self.tilt.deg_per_step))
 
     def set_pan_max_hz(self, hz: int | None) -> None:
         """팬 최고 주파수 상한 (None = config f_max). 회전 모드처럼 추적보다 느려도
-        되는 모드에서 쓴다 — 가속은 그대로, 순항 속도만 낮아진다. 다음 이동부터 적용."""
+        되는 모드에서 쓴다 — 최대 가속도는 그대로, 순항 속도만 낮아진다. 이동 중에도
+        다음 청크 경계에서 적용된다 (_Axis.set_max_hz)."""
         self.pan.set_max_hz(hz)
 
     def stop(self) -> None:

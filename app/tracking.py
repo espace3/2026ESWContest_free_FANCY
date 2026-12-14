@@ -258,7 +258,13 @@ def run_tracking(cam, backend, detector, tracker, mc, args, stop_event, *,
     title = {"pan": "Pan", "tilt": "Tilt", "pantilt": "Pan+Tilt"}[axis]
 
     prev_center: tuple[float, float] | None = None
-    last_pan = last_tilt = 0.0
+    # "마지막으로 보낸 각도"는 지금 위치에서 시작한다 (쓰지 않는 축은 0° 고정).
+    # 0°로 두면, 한 축만 데드존을 넘은 첫 프레임에 다른 축이 0°로 끌려간다 —
+    # 부위 모드에서 넘어오면 들려 있던 틸트가, 회전 모드에서 넘어오면 돌아가 있던
+    # 팬이 0°로 갔다가 되돌아오는 헛동작이 생긴다 (2026-12-14).
+    cur_pan0, cur_tilt0 = mc.current_position()
+    last_pan = cur_pan0 if use_pan else 0.0
+    last_tilt = cur_tilt0 if use_tilt else 0.0
     dz_pan = HysteresisDeadzone(args.deadzone_pan, args.deadzone_release)
     dz_tilt = HysteresisDeadzone(args.deadzone_tilt, args.deadzone_release)
     lost = True
